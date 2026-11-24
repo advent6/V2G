@@ -27,4 +27,5 @@ data/
 - ACN-Data: `python -m v2g.cli fetch-acn` 需要 `ACN_TOKEN`; 也可把导出的会话放入 `data/raw/acn/`.
 - ElaadNL: `python -m v2g.cli fetch-elaad` 自动下载到 `data/raw/elaad/`; 分号分隔 CSV.
 - 北京公共充电: 放 `data/raw/other/beijing_public_charging/`; `python -m v2g.cli demo-beijing` 或应用中选"北京公共充电订单"; 默认 08:00-次日 08:00, 交流桩 V2G.
+- 长安 300EV 电池工况: 放 `data/raw/other/changan_300ev/`; `python -m v2g.cli battery-profile`; 仅聚合画像, 原始/派生行级数据不再分发 (CC BY-NC-ND 4.0).
 - 其他会话级 CSV: 放入 `data/raw/other/<name>/`, 字段至少包含到达时间, 离开时间, 电量; 再在 `src/v2g/data_*.py` 中加一个 loader.

@@ -93,7 +93,28 @@ python -m v2g.cli demo-beijing --date 2025-01-15 --vehicles 30
 - 北京数据停留时间与电价结构更适合"智能充电 + 削峰"; 若要做长时 V2G, 仍需办公/居民夜间长时数据.
 
 
-## 4. 实验矩阵
+## 4. 实车电池工况画像
+
+```bash
+python -m v2g.cli battery-profile --capacity-kwh 60 --out results/battery_profile.json
+```
+
+长安 300EV 单车, 120.35 万行, 3.74 年, 66,295 km, 210 等效满循环:
+
+| 指标 | 数值 |
+|---|---:|
+| 雨流循环数 | 1,660 |
+| DoD 中位数 / 均值 | 1.0% / 12.57% |
+| DoD <5% 循环占比 | 66.7% |
+| DoD >80% 循环占比 | 3.8% |
+| 温度范围 | -14 ~ 45 C |
+| 高温(>=35 C)行占比 | 4.61% |
+| 功率 p95 | 22.39 kW |
+
+解读: 实车循环以浅循环为主, 支持 DoD 感知退化成本的方向; 但实车 SOC 含采样/附件波动, 不能把 1% 中位数直接当作 V2G 调度中的 DoD. 正确做法仍是用 V2G 计划的 DoD 分布标定, 把实车分布作为保守性证据与敏感性区间. 数据无 SOH 标签, 不能直接标定 `N_ref`/`k`.
+
+
+## 5. 实验矩阵
 
 命令:
 
@@ -103,7 +124,7 @@ python -m v2g.cli experiments --config config/experiments/demo.toml
 
 矩阵: 3 电价 x 2 车队规模(10/30) x 5 策略(含 B0) x 2 天. 结果写入 `results/experiments/by_run.csv` 与 `summary.csv`, 包含 95% CI. 因演示仅 2 天, CI 很宽, 仅用于展示协议, 不做显著性宣称.
 
-## 5. 局限
+## 6. 局限
 
 - ACN 官方数据路径需要 token, 本机未配置; 加载器已用离线 fixture 测试, 获取后可直接运行.
 - 合成车队, 基础负荷, 到达 SOC, 用户意愿与部分电价均为假设; UI 与实际结果均标注 provenance.

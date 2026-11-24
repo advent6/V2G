@@ -117,6 +117,16 @@ charging_gun_num, dc_charging_gun_num, ac_charging_gun_num
 - 公共快充停留短, V2G 可用窗口有限; 结论主要体现智能充电/削峰, 不是长时 V2G 套利.
 - 许可: 用户确认有开放许可, 具体条款与 DOI 待补充; 补齐前原始数据只本地使用.
 
+## 3.6 实车电池工况(长安 300EV)
+
+- 位置: `data/raw/other/changan_300ev/vin93.csv`, 907 MB, 120.35 万行.
+- 论文: Liu et al., Nature Communications 16, 1137 (2025), DOI `10.1038/s41467-025-56485-7`.
+- 许可: CC BY-NC-ND 4.0; 仅本地研究, 不再分发原始或修改后的行级数据.
+- 字段: 时间, SOC, 车速, 里程, 充电状态, 总电压/电流, 单体电压, 温度.
+- 画像: 3.74 年, 66,295 km, 210 等效满循环; DoD 中位数 1%, 66.7% 循环 <5%; 温度 -14~45 C.
+- 接入: `src/v2g/data_battery.py`; `python -m v2g.cli battery-profile`.
+- 限制: 单车, 无 SOH 标签, 容量未知; 不能直接标定 `N_ref`/`k`, 只用于分布校核. 详见 `docs/BATTERY_DATA.md`.
+
 ## 4. 合成车队
 
 ### 4.1 生成逻辑

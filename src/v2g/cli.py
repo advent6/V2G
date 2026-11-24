@@ -342,6 +342,38 @@ def cmd_demo_beijing(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def cmd_battery_profile(args: argparse.Namespace) -> int:
+    from .data_battery import (
+        BatteryDataError,
+        find_battery_csv,
+        profile_vehicle_csv,
+        write_profile_json,
+    )
+
+    try:
+        path = Path(args.path) if args.path else find_battery_csv()
+        profile = profile_vehicle_csv(path, capacity_kwh=args.capacity_kwh)
+    except BatteryDataError as exc:
+        print(f"电池画像失败: {exc}", file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else REPO_ROOT / "results" / "battery_profile.json"
+    write_profile_json(profile, out)
+    print(f"文件: {profile['file']}")
+    print(f"行数: {profile['rows']} (有效 {profile['valid_rows']}, 无效 {profile['invalid_rows']})")
+    print(f"时间跨度: {profile['time_span_days']} 天; 里程: {profile['odometer_km']} km")
+    print(f"SOC: {profile['soc_min']}-{profile['soc_max']}%; 等效满循环: {profile['equivalent_full_cycles']}")
+    print(f"温度: {profile['temperature_min_c']} ~ {profile['temperature_max_c']} C; 高温行占比: {profile['high_temp_row_share']}")
+    print(f"功率 p95: {profile['power_kw_p95']} kW; C-rate p95(按 {args.capacity_kwh} kWh): {profile['c_rate_p95']}")
+    print(f"雨流循环: {profile['rainflow_cycles']}; DoD 中位数: {profile['dod_median']}; 均值: {profile['dod_mean']}")
+    print("DoD 分布:")
+    for h in profile["dod_hist"]:
+        print(f"  {h['dod_low']:.2f}-{h['dod_high']:.2f}: {h['cycles']:.1f} 次 ({h['share']*100:.1f}%)")
+    print(f"写入 {out}")
+    return 0
+
+
 def cmd_experiments(args: argparse.Namespace) -> int:
     config = load_experiment_config(args.config)
     if args.output:
@@ -505,6 +537,13 @@ def build_parser() -> argparse.ArgumentParser:
     demo_bj.add_argument("--no-mpc", action="store_true")
     demo_bj.add_argument("--out", default="")
     demo_bj.set_defaults(func=cmd_demo_beijing)
+
+
+    bprof = sub.add_parser("battery-profile", help="统计实车电池工况与 DoD 分布")
+    bprof.add_argument("--path", default="", help="vin93.csv 路径; 留空自动查找")
+    bprof.add_argument("--capacity-kwh", type=float, default=60.0, help="用于 C-rate 换算的假设容量")
+    bprof.add_argument("--out", default="")
+    bprof.set_defaults(func=cmd_battery_profile)
 
     exp = sub.add_parser("experiments", help="运行实验矩阵")
     exp.add_argument("--config", default=str(REPO_ROOT / "config" / "experiments" / "demo.toml"))
