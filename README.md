@@ -119,8 +119,14 @@ ElaadNL a.s.r. 办公停车场会话, 2024-01-18, 20 辆, 广东电价. 默认�
 ## 测试
 
 ```bash
-pytest -q
+# 使用项目虚拟环境, 避免系统 Python 缺少 pyomo/highspy/rainflow
+.venv/bin/python -m pytest -q
+# 或
+make test
 ```
+
+如果直接运行系统 `pytest`, 请先 `source .venv/bin/activate`; 否则会报
+`ModuleNotFoundError: No module named 'rainflow'/'pyomo'` 等依赖缺失.
 
 覆盖单位换算, 雨流/DoD 标定, 电价展开, 车队约束, MILP 终端 SOC/互斥/零套利/站点软约束, 闭环仿真, Pareto 非支配, ACN/ElaadNL 离线 fixture, Streamlit AppTest.
 
