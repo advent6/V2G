@@ -38,6 +38,16 @@ from v2g.data_elaad import (
     download_elaad,
     load_elaad_sessions,
 )
+from v2g.data_beijing import (
+    BEIJING_DIR,
+    BeijingDataError,
+    build_fleet_from_beijing,
+    derive_price_profile,
+    filter_to_day_window,
+    load_orders as load_beijing_orders,
+    load_stations as load_beijing_stations,
+    station_session_counts,
+)
 from v2g.fleet import FleetDay, estimate_buffer_steps, generate_synthetic_fleet
 from v2g.pareto import ParetoResult, pareto_front
 from v2g.simulation import (
@@ -72,6 +82,20 @@ def cached_tariff_names() -> list[str]:
 @st.cache_data(show_spinner=False)
 def cached_elaad(path_str: str, mtime: float) -> pd.DataFrame:
     return load_elaad_sessions(path_str)
+
+
+@st.cache_data(show_spinner=False)
+def cached_beijing_stations() -> pd.DataFrame:
+    return load_beijing_stations()
+
+
+@st.cache_data(show_spinner=False)
+def cached_beijing_day(date: str) -> pd.DataFrame:
+    return load_beijing_orders(date=date)
+
+
+def _beijing_available() -> bool:
+    return BEIJING_DIR.exists() and bool(list(BEIJING_DIR.glob("orders_*_public.parquet")))
 
 
 def _elaad_file() -> Path | None:
@@ -191,13 +215,14 @@ def _calibration_fleet(
 # ----------------------------------------------------------------------
 # 图表
 # ----------------------------------------------------------------------
-def _time_index(steps: int, dt_h: float = 0.25) -> pd.DatetimeIndex:
-    return pd.date_range(DATE_ANCHOR, periods=steps, freq=f"{int(dt_h * 60)}min")
+def _time_index(steps: int, dt_h: float = 0.25, start_hour: int = 0) -> pd.DatetimeIndex:
+    anchor = DATE_ANCHOR + pd.Timedelta(hours=int(start_hour))
+    return pd.date_range(anchor, periods=steps, freq=f"{int(dt_h * 60)}min")
 
 
 def _dispatch_figure(result: SimulationResult) -> go.Figure:
     df = result.steps
-    x = _time_index(len(df))
+    x = _time_index(len(df), start_hour=int(result.metadata.get("day_start_hour", 0)))
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(
         go.Scatter(x=x, y=df["基础负荷 kW"], name="基础负荷", line=dict(color="#94a3b8", width=1.5)),
@@ -252,7 +277,7 @@ def _soc_heatmap(result: SimulationResult, fleet: FleetDay) -> go.Figure:
     fig = go.Figure(
         data=go.Heatmap(
             z=soc_pct,
-            x=_time_index(fleet.steps),
+            x=_time_index(fleet.steps, start_hour=int(fleet.metadata.get("day_start_hour", 0))),
             y=result.vehicle_ids,
             colorscale="Teal",
             zmin=0,
@@ -273,8 +298,9 @@ def _vehicle_figure(result: SimulationResult, fleet: FleetDay, vid: str) -> go.F
     vehicle = next(v for v in fleet.vehicles if v.vehicle_id == vid)
     cap = vehicle.capacity_kwh
     soc = result.soc_kwh[idx] / cap * 100
-    x = _time_index(fleet.steps + 1)
-    t = _time_index(fleet.steps)
+    start_hour = int(fleet.metadata.get("day_start_hour", 0))
+    x = _time_index(fleet.steps + 1, start_hour=start_hour)
+    t = _time_index(fleet.steps, start_hour=start_hour)
     # 可达性包络: 从当前时刻到声明离网, 以最大功率充电可补回目标
     envelope = []
     for step in range(fleet.steps + 1):
@@ -400,23 +426,58 @@ def _run_scenario(
     peak_incentive: float,
     elaad_date: str | None,
     acn_date: str | None,
+    beijing_date: str | None,
+    beijing_station: str | None,
+    beijing_ac_only: bool,
 ) -> dict[str, Any]:
-    tariff = load_tariff(tariff_name)
     battery = APP_CONFIG.battery.with_chemistry(chemistry)
     opt_config = APP_CONFIG.optimization.model_copy(
         update={"peak_incentive_cny_per_kw_day": float(peak_incentive)}
     )
-    fleet, source_label = _make_fleet(
-        source,
-        tariff,
-        battery,
-        n_vehicles=n_vehicles,
-        seed=seed,
-        participation=participation,
-        bidirectional=bidirectional,
-        elaad_date=elaad_date,
-        acn_date=acn_date,
-    )
+    tariff_info = None
+    if source == "beijing":
+        if not beijing_date or not beijing_station:
+            raise ValueError("北京数据源需要选择日期与站点")
+        day_orders = cached_beijing_day(beijing_date)
+        window = filter_to_day_window(day_orders, beijing_date, day_start_hour=8)
+        stations = cached_beijing_stations()
+        station_rows = stations[stations["station_id"] == beijing_station]
+        if station_rows.empty:
+            raise ValueError(f"站点不存在: {beijing_station}")
+        station_row = station_rows.iloc[0]
+        sub = window[window["station_id"] == beijing_station]
+        if beijing_ac_only:
+            sub = sub[sub["equipment_classification"] == "交流设备"]
+        tariff, tariff_info = derive_price_profile(
+            day_orders, day_start_hour=8, feedin_ratio=0.5
+        )
+        fleet = build_fleet_from_beijing(
+            sub,
+            station_row,
+            tariff,
+            date=beijing_date,
+            battery=battery,
+            n_vehicles=n_vehicles,
+            seed=seed,
+            participation=participation,
+            bidirectional_share=bidirectional,
+            ac_only=beijing_ac_only,
+            day_start_hour=8,
+        )
+        source_label = f"北京公共充电 {beijing_station} / {beijing_date}"
+    else:
+        tariff = load_tariff(tariff_name)
+        fleet, source_label = _make_fleet(
+            source,
+            tariff,
+            battery,
+            n_vehicles=n_vehicles,
+            seed=seed,
+            participation=participation,
+            bidirectional=bidirectional,
+            elaad_date=elaad_date,
+            acn_date=acn_date,
+        )
     cal_fleet = _calibration_fleet(
         source,
         fleet,
@@ -471,6 +532,9 @@ def _run_scenario(
             "peak_incentive": peak_incentive,
             "strategy": strategy,
             "mpc": mpc_enabled,
+            "beijing_date": beijing_date,
+            "beijing_station": beijing_station,
+            "beijing_ac_only": beijing_ac_only,
         },
     }
 
@@ -489,16 +553,20 @@ def sidebar() -> dict[str, Any]:
     st.sidebar.caption("感知 - 决策 - 执行闭环; 开源求解器 HiGHS")
     source = st.sidebar.selectbox(
         "数据源",
-        ["synthetic", "elaad", "acn"],
+        ["synthetic", "elaad", "acn", "beijing"],
         format_func=lambda x: {
             "synthetic": "合成车队(默认, 离线)",
             "elaad": "ElaadNL 公开真实数据",
             "acn": "ACN-Data(需 Token)",
+            "beijing": "北京公共充电订单",
         }[x],
     )
 
     elaad_date = None
     acn_date = None
+    beijing_date = None
+    beijing_station = None
+    beijing_ac_only = True
     if source == "elaad":
         path = _elaad_file()
         if path is None:
@@ -556,6 +624,46 @@ def sidebar() -> dict[str, Any]:
                 "ACN-Data 需要注册 token. 设置环境变量 ACN_TOKEN 后刷新, "
                 "或先运行: python -m v2g.cli fetch-acn --site caltech"
             )
+    elif source == "beijing":
+        if not _beijing_available():
+            st.sidebar.error(
+                "未找到北京数据; 请把 orders_*.parquet 与 stations_public.parquet "
+                "放入 data/raw/other/beijing_public_charging/"
+            )
+        else:
+            beijing_date = st.sidebar.selectbox(
+                "北京日期",
+                ["2025-01-15", "2025-01-16", "2025-07-15", "2025-07-16"],
+            )
+            beijing_ac_only = st.sidebar.checkbox("仅交流桩(可 V2G)", value=True)
+            try:
+                day_orders = cached_beijing_day(beijing_date)
+                window = filter_to_day_window(day_orders, beijing_date, day_start_hour=8)
+                stations = cached_beijing_stations()
+                counts = station_session_counts(
+                    window, stations, ac_only=beijing_ac_only, min_sessions=5
+                )
+                if counts.empty:
+                    st.sidebar.warning("该日期在 08:00-次日08:00 窗口内没有可用站点.")
+                else:
+                    options = counts.head(30)["station_id"].tolist()
+                    labels = {
+                        str(r["station_id"]): (
+                            f"{r['station_id']} | {r.get('construction_site', '')} | "
+                            f"{int(r.get('ac_sessions', 0))} 交流会话 | "
+                            f"{int(r.get('charging_gun_num', 0))} 枪"
+                        )
+                        for _, r in counts.head(30).iterrows()
+                    }
+                    beijing_station = st.sidebar.selectbox(
+                        "站点", options, format_func=lambda x: labels.get(str(x), str(x))
+                    )
+                st.sidebar.caption(
+                    "时间轴为 08:00-次日 08:00; 充电价由当日订单电费/服务费/电量推导, "
+                    "放电价为 0.5 倍电价的合成假设."
+                )
+            except BeijingDataError as exc:
+                st.sidebar.error(str(exc))
 
     with st.sidebar:
         st.divider()
@@ -584,6 +692,9 @@ def sidebar() -> dict[str, Any]:
         "source": source,
         "elaad_date": elaad_date,
         "acn_date": acn_date,
+        "beijing_date": beijing_date,
+        "beijing_station": beijing_station,
+        "beijing_ac_only": beijing_ac_only,
         "n_vehicles": n_vehicles,
         "tariff": tariff_name,
         "chemistry": chemistry,
@@ -619,6 +730,9 @@ def main() -> None:
                     peak_incentive=params["peak_incentive"],
                     elaad_date=params["elaad_date"],
                     acn_date=params["acn_date"],
+                    beijing_date=params["beijing_date"],
+                    beijing_station=params["beijing_station"],
+                    beijing_ac_only=params["beijing_ac_only"],
                 )
                 st.session_state["v2g_run"] = run_data
                 st.session_state.pop("v2g_pareto", None)
@@ -701,14 +815,25 @@ def main() -> None:
     with tab_scenario:
         st.subheader("电价场景")
         tariff = run_data["tariff"]
+        tariff_info = run_data.get("tariff_info") or {}
+        start_hour = int(tariff_info.get("day_start_hour", 0))
         st.write(f"来源: {tariff.source}")
         st.write(f"有效期: {tariff.valid_to} | 备注: {tariff.note}")
-        price_df = pd.DataFrame(tariff.table())
+        if tariff_info:
+            st.caption(
+                f"北京订单推导: {tariff_info.get('rows_used', 0)} 条订单, "
+                f"{tariff_info.get('kwh_used', 0):.0f} kWh, "
+                f"平均充电价 {tariff_info.get('avg_charge_cny_per_kwh', 0):.3f} 元/kWh; "
+                f"放电价 = {tariff_info.get('feedin_ratio', 0):.2f} × 电价(合成); "
+                f"{tariff_info.get('hours_filled', 0)} 个小时用插值补齐."
+            )
+        price_df = pd.DataFrame(tariff.table(start_hour=start_hour))
         st.dataframe(price_df, width="stretch", hide_index=True, key="scenario_price_table")
         fig = go.Figure()
+        hours = [(h + start_hour) % 24 for h in range(24)]
         fig.add_trace(
             go.Scatter(
-                x=list(range(24)),
+                x=hours,
                 y=tariff.charge_price_24,
                 name="充电价",
                 line=dict(color="#2563eb", width=2),
@@ -716,7 +841,7 @@ def main() -> None:
         )
         fig.add_trace(
             go.Scatter(
-                x=list(range(24)),
+                x=hours,
                 y=tariff.feedin_price_24,
                 name="放电价",
                 line=dict(color="#dc2626", width=2),
@@ -724,7 +849,7 @@ def main() -> None:
         )
         fig.update_layout(
             height=320,
-            xaxis_title="小时",
+            xaxis_title="小时(相对班次起点)",
             yaxis_title="元/kWh",
             margin=dict(l=10, r=10, t=20, b=10),
         )
@@ -848,7 +973,8 @@ def main() -> None:
             | 电池容量 | 合成/部分真实 | ElaadNL capacity_kwh 仅 6.9% 非空 |
             | 参与意愿/双向桩 | 合成 | Bernoulli, 需外部问卷或示范数据校准 |
             | 基础负荷 | 合成 | 缺少建筑负荷数据, 按比例缩放 |
-            | 电价 | 真实/近似 | 广东 2026 公告; 江苏为近似; 美国为合成 |
+            | 电价 | 真实/近似/推导 | 广东 2026 公告; 江苏为近似; 美国为合成; 北京为订单加权推导 |
+            | 北京公共充电 | 真实 | 订单到达/离开/电量/费用; 到达 SOC, 容量, 意愿为合成; 许可条款待补充 |
             """
         )
         st.markdown("**局限与边界**")

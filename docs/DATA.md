@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 | ACN-Data | 会话级 | 主真实数据路径: 到达/离开/交付电量/用户申报 | 仅教育/研究, 不再分发 | 注册 token + API |
 | ElaadNL 4TU | 会话级 | 公开真实数据, 无 token 可复现 | CC BY-NC-SA 4.0 | 直接下载 zip |
+| 北京公共充电 | 交易级 | 公共快充负荷/价格校准, 交流桩 V2G 场景 | 用户确认开放许可, 具体条款待补 | 本地 parquet |
 | 合成车队 | 车辆级 | 离线演示与方法验证 | 本项目生成 CC BY 4.0 | 代码生成 |
 | UrbanEV | 站点聚合 | 外部负荷校验(未接入主流程) | CC0 1.0 | Dryad |
 | 中国电价 | 表 | 广东/江苏情景 | 公开公告, 引用来源 | 文档内置 |
@@ -73,6 +74,48 @@ DOI: `10.4121/80ef3824-3f5d-4e45-8794-3b8791efbd13.v2`
 ### 3.3 许可
 
 CC BY-NC-SA 4.0, 仅限非商业研究; 原始数据不再分发.
+
+## 3.5 北京公共充电订单
+
+### 3.5.1 文件与规模
+
+- 位置: `data/raw/other/beijing_public_charging/`
+- 文件: `orders_2025-01_public.parquet`(213.7 万行), `orders_2025-07_public.parquet`(640.7 万行), `stations_public.parquet`(8,553 站).
+- SHA256: `fbe4166ef404a046a1ff0cc4a06d5da18435e55c221dbca9cecaf85124fcc03b`(zip).
+
+订单字段:
+
+```
+transaction_date, equipment_classification, rated_gun_power_kw,
+station_id, pile_id, duration_min, charge_start_time, charge_end_time,
+total_elec_kwh, total_elec_fee, total_service_fee, total_fee
+```
+
+站点字段:
+
+```
+geocoding, station_id, construction_site, station_total_power_kw,
+piles_num, dc_piles_num, ac_piles_num,
+charging_gun_num, dc_charging_gun_num, ac_charging_gun_num
+```
+
+画像: 2025-01 平均 1.186 元/kWh(电费 0.695 + 服务费 0.490); 2025-07 平均 1.091 元/kWh. 时长中位数 40-50 min, 单次电量中位数约 24 kWh. 直流订单占多数; 交流枪合计 52,129, 直流枪 46,511.
+
+### 3.5.2 接入方式
+
+- loader: `src/v2g/data_beijing.py`.
+- CLI: `python -m v2g.cli demo-beijing --date 2025-01-15 --vehicles 30`.
+- Streamlit: 数据源选"北京公共充电订单", 选择日期/站点/是否仅交流桩.
+- 时间轴: 默认 08:00 至次日 08:00; 交易日晚间的长时交流会话可完整落入窗口.
+- 电价: 由当日订单的 (电费 + 服务费)/电量 按小时电量加权推导; 放电价为 0.5 倍电价的合成假设.
+
+### 3.5.3 合成字段与限制
+
+- 到达 SOC, 容量, 参与意愿, 双向能力为合成字段.
+- 没有用户申报离网/期望 SOC; 声明离网由实际离网加偏差生成.
+- 直流快充默认不可双向; 默认只用交流桩构造 V2G 场景.
+- 公共快充停留短, V2G 可用窗口有限; 结论主要体现智能充电/削峰, 不是长时 V2G 套利.
+- 许可: 用户确认有开放许可, 具体条款与 DOI 待补充; 补齐前原始数据只本地使用.
 
 ## 4. 合成车队
 

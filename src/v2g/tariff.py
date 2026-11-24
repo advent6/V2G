@@ -65,13 +65,14 @@ class Tariff:
             "feedin_price_24": list(self.feedin_price_24),
         }
 
-    def table(self) -> list[dict[str, object]]:
-        """用于 UI 展示的逐时电价表."""
+    def table(self, start_hour: int = 0) -> list[dict[str, object]]:
+        """用于 UI 展示的逐时电价表; start_hour 用于旋转后的班次口径."""
         rows: list[dict[str, object]] = []
         for h in range(24):
+            hour = (h + int(start_hour)) % 24
             rows.append(
                 {
-                    "时段": f"{h:02d}:00-{h + 1:02d}:00",
+                    "时段": f"{hour:02d}:00-{(hour + 1) % 24:02d}:00",
                     "充电价 元/kWh": round(self.charge_price_24[h], 5),
                     "放电价 元/kWh": round(self.feedin_price_24[h], 5),
                 }
@@ -115,3 +116,29 @@ def price_spread(tariff: Tariff) -> dict[str, float]:
         "max_charge_spread": float(charge.max() - charge.min()),
         "max_arbitrage_spread": float(feedin.max() - charge.min()),
     }
+
+
+def rotate_tariff(
+    tariff: Tariff,
+    start_hour: int,
+    *,
+    name_suffix: str | None = None,
+) -> Tariff:
+    """把 24h 电价旋转到以 start_hour 为一天起点的口径.
+
+    用于公共充电数据: 订单日按 08:00-次日 08:00 组织, 仿真时间轴也从 08:00 开始.
+    """
+    shift = int(start_hour * 4) % 96
+    charge = np.roll(tariff.charge_96, -shift)
+    feedin = np.roll(tariff.feedin_96, -shift)
+    charge_24 = tuple(float(x) for x in charge.reshape(24, 4).mean(axis=1))
+    feedin_24 = tuple(float(x) for x in feedin.reshape(24, 4).mean(axis=1))
+    return Tariff(
+        name=f"{tariff.name}{name_suffix or f'_from{int(start_hour):02d}'}",
+        charge_price_24=charge_24,
+        feedin_price_24=feedin_24,
+        source=tariff.source,
+        valid_to=tariff.valid_to,
+        note=(tariff.note + "; " if tariff.note else "")
+        + f"已旋转到 {int(start_hour):02d}:00 起点",
+    )

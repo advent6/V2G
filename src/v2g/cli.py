@@ -233,6 +233,115 @@ def cmd_demo_elaad(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def cmd_demo_beijing(args: argparse.Namespace) -> int:
+    from .data_beijing import (
+        BeijingDataError,
+        build_fleet_from_beijing,
+        derive_price_profile,
+        filter_to_day_window,
+        load_orders,
+        load_stations,
+        station_session_counts,
+    )
+
+    try:
+        stations = load_stations(args.dir or None)
+        orders_all = load_orders(base_dir=args.dir or None, date=args.date)
+        window_orders = filter_to_day_window(orders_all, args.date, day_start_hour=8)
+        ac_only = not args.include_dc
+        counts = station_session_counts(
+            window_orders, stations, ac_only=ac_only, min_sessions=5
+        )
+        if args.station:
+            station_id = args.station
+            station_row = stations[stations["station_id"] == station_id]
+            if station_row.empty:
+                print(f"站点不存在: {station_id}", file=sys.stderr)
+                return 2
+            station_row = station_row.iloc[0]
+        else:
+            if counts.empty:
+                print("该日期没有可用站点", file=sys.stderr)
+                return 2
+            station_row = counts.iloc[0]
+            station_id = str(station_row["station_id"])
+        sub = window_orders[window_orders["station_id"] == station_id]
+        if ac_only:
+            sub = sub[sub["equipment_classification"] == "交流设备"]
+        tariff, tariff_info = derive_price_profile(
+            orders_all, day_start_hour=8, feedin_ratio=args.feedin_ratio
+        )
+        config = load_config()
+        battery = config.battery.with_chemistry(args.chemistry)
+        fleet = build_fleet_from_beijing(
+            sub,
+            station_row,
+            tariff,
+            date=args.date,
+            battery=battery,
+            n_vehicles=args.vehicles,
+            seed=args.seed,
+            participation=args.participation,
+            bidirectional_share=args.bidirectional,
+            ac_only=ac_only,
+            day_start_hour=8,
+        )
+    except (BeijingDataError, ValueError) as exc:
+        print(f"北京数据构造失败: {exc}", file=sys.stderr)
+        return 2
+
+    opt_config = config.optimization.model_copy(
+        update={"peak_incentive_cny_per_kw_day": float(args.peak_incentive)}
+    )
+    buffer_steps = estimate_buffer_steps(fleet, alpha=args.alpha)
+    calibration, _ = calibrate_for_fleet(
+        fleet, battery, opt_config, buffer_steps=buffer_steps
+    )
+    results = run_strategy_suite(
+        fleet,
+        battery,
+        opt_config,
+        strategies=("uncontrolled", "v1g", "deterministic", "robust"),
+        buffer_steps=buffer_steps,
+        lambda_calibration=calibration,
+        mpc_enabled=not args.no_mpc,
+        replan_steps=config.time.mpc_replan_steps,
+        horizon_steps=config.time.mpc_horizon_steps,
+        day_ahead=False,
+    )
+    out_dir = _ensure_output(Path(args.out) if args.out else REPO_ROOT / "results" / "beijing_demo")
+    summary = suite_summary(results)
+    summary.to_csv(out_dir / "summary.csv", index=False, encoding="utf-8-sig")
+    for strategy, result in results.items():
+        result.steps.to_csv(out_dir / f"steps_{strategy}.csv", index=False, encoding="utf-8-sig")
+        result.vehicles.to_csv(out_dir / f"vehicles_{strategy}.csv", index=False, encoding="utf-8-sig")
+    meta = {
+        "data_source": "Beijing public charging transactions",
+        "date": args.date,
+        "station_id": station_id,
+        "construction_site": str(station_row.get("construction_site", "")),
+        "station_total_power_kw": float(station_row.get("station_total_power_kw", 0.0)),
+        "ac_only": ac_only,
+        "vehicles": len(fleet.vehicles),
+        "day_start_hour": 8,
+        "tariff": tariff_info,
+        "buffer_steps": buffer_steps,
+        "lambda_thr": calibration.lambda_thr,
+        "license": "open access (user confirmed; exact terms pending)",
+        "note": "到达 SOC/容量/意愿为合成字段; 电价由订单推导, 放电价为合成假设",
+    }
+    (out_dir / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(
+        f"站点 {station_id} / {args.date}: {len(fleet.vehicles)} 辆, "
+        f"{fleet.n_evse} 枪, {fleet.site_limit_kw:.0f} kW, 电价 {tariff.name}"
+    )
+    print(summary.to_string(index=False))
+    print(f"\n结果已写入 {out_dir}")
+    return 0
+
+
 def cmd_experiments(args: argparse.Namespace) -> int:
     config = load_experiment_config(args.config)
     if args.output:
@@ -378,6 +487,24 @@ def build_parser() -> argparse.ArgumentParser:
     demo_elaad.add_argument("--peak-incentive", type=float, default=0.0, help="合成调峰容量结算 元/kW/日")
     demo_elaad.add_argument("--out", default="")
     demo_elaad.set_defaults(func=cmd_demo_elaad)
+
+
+    demo_bj = sub.add_parser("demo-beijing", help="用北京公共充电数据运行演示")
+    demo_bj.add_argument("--dir", default="", help="包含 orders_*.parquet 的目录")
+    demo_bj.add_argument("--date", default="2025-01-15")
+    demo_bj.add_argument("--station", default="", help="站点 ID; 留空自动选择会话最多的交流桩站点")
+    demo_bj.add_argument("--vehicles", type=int, default=30)
+    demo_bj.add_argument("--seed", type=int, default=42)
+    demo_bj.add_argument("--participation", type=float, default=0.6)
+    demo_bj.add_argument("--bidirectional", type=float, default=0.6)
+    demo_bj.add_argument("--alpha", type=float, default=0.10)
+    demo_bj.add_argument("--chemistry", default="LFP", choices=["LFP", "NMC"])
+    demo_bj.add_argument("--feedin-ratio", type=float, default=0.5)
+    demo_bj.add_argument("--include-dc", action="store_true", help="包含直流桩(默认仅交流桩)")
+    demo_bj.add_argument("--peak-incentive", type=float, default=0.0)
+    demo_bj.add_argument("--no-mpc", action="store_true")
+    demo_bj.add_argument("--out", default="")
+    demo_bj.set_defaults(func=cmd_demo_beijing)
 
     exp = sub.add_parser("experiments", help="运行实验矩阵")
     exp.add_argument("--config", default=str(REPO_ROOT / "config" / "experiments" / "demo.toml"))
