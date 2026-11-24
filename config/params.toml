@@ -1,0 +1,41 @@
+# V2G 车队调度系统唯一参数注册表
+# 单位约定: 功率 kW, 电量 kWh, 时间 h, 金额 元, SOC 为 0-1 小数
+# 修改参数后请同步运行 pytest, 单位与退化口径测试会锁定关键换算
+
+[time]
+dt_h = 0.25
+steps = 96
+mpc_horizon_steps = 32
+mpc_replan_steps = 4
+
+[battery]
+# 主基准为 LFP 乘用车; NMC 通过 chemistry 切换默认值
+chemistry = "LFP"
+capacity_kwh = 60.0
+n_ref = 4000
+dod_ref = 0.8
+k = 0.30
+c_pack = 600.0
+residual = 0.10
+eta_ch = 0.92
+eta_dis = 0.92
+soc_min = 0.10
+soc_max = 0.90
+lambda_mode = "dod_aware"
+lambda_custom = 0.0
+
+[optimization]
+time_limit_s = 10.0
+mip_gap = 0.005
+pareto_points = 8
+shortfall_penalty = 5.0
+demand_charge_enabled = false
+prevent_site_simultaneous = true
+overload_penalty_cny_per_kwh = 1.0
+peak_incentive_cny_per_kw_day = 0.0
+solver_threads = 1
+
+[simulation]
+mpc_enabled = true
+default_strategy = "robust"
+default_tariff = "gd_2026"

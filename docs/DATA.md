@@ -1,0 +1,135 @@
+# 数据与许可
+
+## 1. 数据源总览
+
+| 数据源 | 级别 | 用途 | 许可 | 获取 |
+|---|---|---|---|---|
+| ACN-Data | 会话级 | 主真实数据路径: 到达/离开/交付电量/用户申报 | 仅教育/研究, 不再分发 | 注册 token + API |
+| ElaadNL 4TU | 会话级 | 公开真实数据, 无 token 可复现 | CC BY-NC-SA 4.0 | 直接下载 zip |
+| 合成车队 | 车辆级 | 离线演示与方法验证 | 本项目生成 CC BY 4.0 | 代码生成 |
+| UrbanEV | 站点聚合 | 外部负荷校验(未接入主流程) | CC0 1.0 | Dryad |
+| 中国电价 | 表 | 广东/江苏情景 | 公开公告, 引用来源 | 文档内置 |
+
+原始数据不进入 git 仓库; `data/raw/` 已加入 `.gitignore`.
+
+## 2. ACN-Data
+
+### 2.1 获取
+
+```bash
+export ACN_TOKEN=...
+python -m v2g.cli fetch-acn --site caltech --start 2019-01-01 --end 2019-11-30
+```
+
+API: `https://ev.caltech.edu/api/v1/sessions/{site}`; 站点 `caltech`, `jpl`, `office001`.
+认证: Basic `(token, "")` 或 Bearer; 分页 `_links.next`; 默认 25 条/页, 本项目用 100 条/页; 保守 1 req/s.
+
+### 2.2 字段
+
+- `connectionTime`, `disconnectTime`: RFC 1123 UTC; 用站点 `timezone` 转本地时.
+- `kWhDelivered`: 实际交付电量.
+- `userInputs`: 列表; 取 `modifiedAt` 最新; 含 `kWhRequested`, `requestedDeparture`, `minutesAvailable`.
+- `sessionID`, `stationID`, `userID`, `timezone`.
+
+ACN 不提供到达 SOC 与电池容量. 本项目:
+
+- 到达 SOC 独立采样 `Beta(2.0,2.5)` 截断到 0.12-0.88, 与需求解耦.
+- 容量采样 40-80 kWh, 标注 synthetic.
+- 声明需求优先用 `kWhRequested`; 未申报会话用 `kWhDelivered` 作右截尾下界, 标注 `unclaimed_right_censored`.
+- 实际离网用 `disconnectTime`; `doneChargingTime` 不可靠, 仅用于空闲分析.
+- 声明离网优先用 `requestedDeparture`, 否则等于实际离网.
+
+### 2.3 清洗
+
+- 时长 < 15 min 或 > 48 h 丢弃.
+- 电量 <= 0, > 100 kWh, 或 > 25 kW x 时长 x 1.25 丢弃.
+- 按 `sessionID` 去重.
+- 2019-10-10 之前 Web 界面有 7-8 h 时区 bug; 本项目只用 API, 不混用 Web 下载.
+- 单日仿真将跨夜会话截断到 24:00; 这是简化, 报告需注明.
+
+### 2.4 许可
+
+注册页原文: "By registering you agree to use ACN-Data only for educational and research purposes."
+引用: Lee, Li, Low, *ACN-Data: Analysis and Applications of an Open EV Charging Dataset*, e-Energy 2019, DOI 10.1145/3307772.3328313.
+
+## 3. ElaadNL
+
+### 3.1 获取
+
+```bash
+python -m v2g.cli fetch-elaad
+```
+
+DOI: `10.4121/80ef3824-3f5d-4e45-8794-3b8791efbd13.v2`
+规模: 55,379 条会话, 3,409 个匿名 EV ID, 168 个 EVSE, 2020-08-25 至 2024-10-02.
+时间: 文档说明为 Europe/Amsterdam 本地时; 无时区列; DST 歧义/缺失时段丢弃.
+
+### 3.2 字段与派生
+
+- `start_datetime`, `end_datetime`, `total_energy`, `evse_uid`, `capacity_kwh`.
+- 无申报离网与期望 SOC: 声明离网 = 实际离网 + 晚申报偏差; 到达 SOC 独立采样; 标注 derived/synthetic.
+- `capacity_kwh` 仅约 6.9% 非空; 非空时使用, 否则 40-80 kWh 采样.
+
+### 3.3 许可
+
+CC BY-NC-SA 4.0, 仅限非商业研究; 原始数据不再分发.
+
+## 4. 合成车队
+
+### 4.1 生成逻辑
+
+- 到达场景: 晚高峰 55%, 早高峰 30%, 午间 15%.
+- 停留: 晚 9-13.5 h, 早 7-10 h, 午 3.5-7 h.
+- 容量: 正态 60 ± 10, 截断 40-80 kWh.
+- 到达 SOC: Beta(2.0,2.5) 映射到 0.10-0.90, 截断 0.12-0.88.
+- 期望 SOC: Beta(4.0,2.0) 映射, 需求按容量与最大充电功率可行性截断.
+- 声明离网: 实际离网 + 残差 `N(-12 min, 22 min)`, 用于鲁棒标定.
+- 参与意愿与双向桩: Bernoulli, 可配.
+- 并发约束: 贪心平移到达时段, 保证任意时刻连接数 <= EVSE 数.
+
+### 4.2 基础负荷与站点
+
+- 办公/园区型 24 h 曲线, 按无控 EV 峰值与 `baseload_share` 缩放.
+- 站点变压器: 无控净负荷峰值的 1.05 倍与基础负荷峰值 1.02 倍取大; 这是情景假设, 不是真实设备参数.
+- 调峰容量结算默认 0; 2 元/kW/日 为可选的合成情景参数.
+
+## 5. 电价场景
+
+### 5.1 广东 2026-01
+
+- 充电: 谷 0.27987, 平 0.69117, 峰 1.15557 元/kWh; 谷 0-8/23-24, 峰 10-12/14-19.
+- 放电: 0.453 元/kWh 基准乘峰平谷系数; 谷 0.17214, 平 0.453, 峰 0.77010.
+- 充电价为 2026-01 月度价格; V2G 放电试点仅广州/深圳认定, 有效期至 2026-12-31; 2027 年机制不确定, 需单列无补贴情景.
+- 来源: 广东电网 2026-01 代理购电公告.
+
+### 5.2 江苏 2026-01
+
+- 充电: 谷 0.475, 平 0.7309, 尖峰 1.0065 元/kWh.
+- 放电: 采用净计量近似; 正式结算请以江苏能监办/发改委原文为准.
+- 原始公告为 23 个时段点, 第 24 点按相邻平段补齐; 仅作情景敏感性.
+
+### 5.3 美国合成 TOU
+
+- 谷 0.16, 平 0.28, 峰 0.52 元/kWh; 放电 0.7 倍.
+- 仅用于 ACN 行为对照, 不是真实供电公司费率.
+
+### 5.4 平价
+
+- 充电 0.6, 放电 0.3; 用于零套利单元测试.
+
+## 6. 字段真实性约定
+
+- `real`: 原始数据字段.
+- `derived`: 清洗/派生字段, 如声明离网由实际离网加偏差.
+- `synthetic`: 合成字段, 如到达 SOC, 电池容量, 用户意愿, 基础负荷, 部分电价.
+
+UI 与报告必须显示 provenance, 不把合成字段写成真实观测.
+
+## 7. 商业使用
+
+ACN-Data 与 ElaadNL 均不允许直接进入商业产品. 商业路径需:
+
+1. 使用 CC0 的 UrbanEV 聚合数据 + 合成车队; 或
+2. 取得 Caltech/PowerFlex 与 4TU 的书面商业授权.
+
+授权费用单列, 不包含在 500 元软件预算内.

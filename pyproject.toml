@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2g-fleet"
+version = "0.1.0"
+description = "兼顾电池健康与用户意愿的 V2G 车队多目标优化调度系统"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "advent6" }]
+dependencies = [
+  "numpy>=2.0",
+  "pandas>=2.2",
+  "scipy>=1.11",
+  "pydantic>=2.5",
+  "pyomo>=6.7",
+  "highspy>=1.7",
+  "plotly>=5.20",
+  "streamlit>=1.51",
+  "requests>=2.31",
+  "rainflow>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=5"]
+
+[project.scripts]
+v2g = "v2g.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["v2g"]

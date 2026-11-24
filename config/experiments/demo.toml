@@ -1,0 +1,18 @@
+# 演示实验矩阵: 3 个电价场景 x 2 个车队规模 x 5 个策略(含 B0) x 2 天
+# 目标是在普通笔记本上 5-10 分钟内复跑; 全量论文矩阵请单独扩展
+name = "demo"
+tariffs = ["gd_2026", "js_2026", "us_tou_synth"]
+fleet_sizes = [10, 30]
+strategies = ["uncontrolled", "v1g", "deterministic", "no_degradation", "robust"]
+days = 2
+seed = 42
+participation = 0.6
+bidirectional_share = 0.6
+uncertainty_alpha = 0.1
+mpc = true
+replan_steps = 4
+horizon_steps = 32
+chemistry = "LFP"
+data_source = "synthetic"
+demand_noise = 0.0
+output_dir = "results/experiments"

@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# V2G 项目
+.venv/
+data/raw/
+data/interim/
+data/processed/
+results/
+reports/
+*.parquet
+*.feather
+.env
+.venv-test/
