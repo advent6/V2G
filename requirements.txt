@@ -1,0 +1,13 @@
+# Streamlit Community Cloud 运行时依赖.
+# 本地开发仍使用 pyproject.toml; 云端优先读取本文件并走 pip, 避免 Poetry 安装根包失败.
+numpy>=2.0
+pandas>=2.2
+pyarrow>=15
+scipy>=1.11
+pydantic>=2.5
+pyomo>=6.7
+highspy>=1.7
+plotly>=5.20
+streamlit>=1.51
+requests>=2.31
+rainflow>=3.1

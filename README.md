@@ -32,6 +32,12 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -e .
 ```
 
+## Streamlit Community Cloud
+
+仓库根目录的 `requirements.txt` 供云端 pip 安装依赖; `app.py` 通过 `sys.path` 直接使用 `src/v2g`, 不依赖 editable install. 云端默认使用合成车队, `data/raw` 不在仓库里.
+
+部署时在 https://share.streamlit.io 选择仓库 `advent6/V2G`, 分支 `main`, 入口 `app.py`. 若云端仍误用 Poetry, 确认 `requirements.txt` 在仓库根目录且已被推送到 `main`.
+
 ## 数据
 
 ### 合成车队(默认, 离线可复现)

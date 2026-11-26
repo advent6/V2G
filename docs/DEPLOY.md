@@ -10,6 +10,13 @@ streamlit run app.py
 
 默认地址 `http://localhost:8501`. 离线演示使用合成车队, 不需要网络.
 
+## 1.1 Streamlit Community Cloud
+
+- 仓库根目录必须包含 `requirements.txt`, 云端优先走 pip; 否则会因 `pyproject.toml` 误用 Poetry 并安装根包失败.
+- `app.py` 已用 `sys.path` 指向 `src`, 不需要在云端安装 `v2g-fleet`.
+- 云端默认只能跑合成车队; `data/raw` 被 `.gitignore`, 不会随仓库上传. 需要真实数据时用云服务器方案.
+- 免费资源有限, 30 辆 MILP 可能较慢; 建议演示时选较小车队或预计算.
+
 ## 2. 云服务器
 
 推荐配置: 2 vCPU / 4 GB 内存, 轻量云服务器约 200-300 元/年.
