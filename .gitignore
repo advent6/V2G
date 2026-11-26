@@ -233,3 +233,6 @@ reports/
 *.feather
 .env
 .venv-test/
+
+# Streamlit Cloud 下载日志
+logs-*.txt
