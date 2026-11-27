@@ -139,6 +139,6 @@ def rotate_tariff(
         feedin_price_24=feedin_24,
         source=tariff.source,
         valid_to=tariff.valid_to,
-        note=(tariff.note + "; " if tariff.note else "")
+        note=(tariff.note + "；" if tariff.note else "")
         + f"已旋转到 {int(start_hour):02d}:00 起点",
     )

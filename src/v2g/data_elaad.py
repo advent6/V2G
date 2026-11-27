@@ -229,7 +229,7 @@ def build_fleet_from_elaad(
         metadata={
             "data_source": "ElaadNL 4TU",
             "date": date,
-            "license": "CC BY-NC-SA 4.0; 仅限非商业研究, 不再分发原始数据",
+            "license": "CC BY-NC-SA 4.0；仅限非商业研究，不再分发原始数据",
             "doi": "10.4121/80ef3824-3f5d-4e45-8794-3b8791efbd13.v2",
             "soc0_source": "synthetic Beta(2.0,2.5)",
             "declared_departure_source": "derived actual + bias",

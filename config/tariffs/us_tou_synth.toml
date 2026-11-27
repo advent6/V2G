@@ -3,7 +3,7 @@
 name = "us_tou_synth"
 source = "synthetic TOU for ACN behavior comparison"
 valid_to = "2099-12-31"
-note = "合成电价, 仅作方法演示; 不得作为真实市场结论"
+note = "合成电价，仅作方法演示；不得作为真实市场结论"
 
 charge_price_24 = [
   0.16, 0.16, 0.16, 0.16, 0.16, 0.16, 0.16, 0.16,

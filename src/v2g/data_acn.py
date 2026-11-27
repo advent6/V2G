@@ -390,7 +390,7 @@ def build_fleet_from_acn(
             "data_source": "ACN-Data",
             "site": str(day["site"].iloc[0]) if "site" in day else "unknown",
             "date": date,
-            "license": "research-only; 原始会话不得再分发",
+            "license": "research-only；原始会话不得再分发",
             "soc0_source": "synthetic Beta(2.0,2.5)",
             "demand_source": "claimed kWhRequested / unclaimed kWhDelivered 下界",
             "baseload_source": "synthetic scaled profile",

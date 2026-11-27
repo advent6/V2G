@@ -192,7 +192,7 @@ def derive_price_profile(
         feedin_price_24=tuple(float(x) for x in feedin_s.to_numpy()),
         source="由北京公共充电订单的电费/服务费/电量按小时加权推导",
         valid_to="2025-01/2025-07 数据快照",
-        note=f"放电价为电价的 {feedin_ratio:.2f} 倍, 属合成假设; {filled} 个小时用插值补齐",
+        note=f"放电价为电价的 {feedin_ratio:.2f} 倍，属合成假设；{filled} 个小时用插值补齐",
     )
     tariff = rotate_tariff(base, day_start_hour, name_suffix="")
     info = {
