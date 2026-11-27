@@ -7,8 +7,6 @@
 4. 非支配过滤, 输出膝点与每个点的实际 gap.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from typing import Any
 

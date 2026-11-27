@@ -6,8 +6,6 @@
 - 声明离网时间与期望 SOC 是车机智能体可见信息; 实际值是评估隐藏真值.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from typing import Any
 

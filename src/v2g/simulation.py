@@ -7,8 +7,6 @@
 - 基线共享同一车队实例与同一执行器, 保证可比.
 """
 
-from __future__ import annotations
-
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable

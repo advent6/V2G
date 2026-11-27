@@ -3,8 +3,6 @@
 充电价与放电价严格分离, 不允许按净额结算. 内部统一为 96 点 15 分钟分辨率.
 """
 
-from __future__ import annotations
-
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path

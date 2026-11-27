@@ -16,6 +16,7 @@ streamlit run app.py
 - `app.py` 已用 `sys.path` 指向 `src`, 不需要在云端安装 `v2g-fleet`.
 - 云端默认只能跑合成车队; `data/raw` 被 `.gitignore`, 不会随仓库上传. 需要真实数据时用云服务器方案.
 - 免费资源有限, 30 辆 MILP 可能较慢; 建议演示时选较小车队或预计算.
+- Cloud 可能默认 Python 3.14; 若报 `AttributeError: 'NoneType' object has no attribute '__dict__'` 或 `KeyError: 'v2g.xxx'`, 优先在 Advanced settings 选择 Python 3.12 重新部署. 代码中的 dataclass 模块已去掉 `from __future__ import annotations` 作为兼容, 但 Python 3.12 更稳.
 
 ## 2. 云服务器
 

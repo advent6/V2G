@@ -8,8 +8,6 @@
 - 退化成本为线性吞吐项, 系数由 DoD 感知标定; 评估层另做雨流校核.
 """
 
-from __future__ import annotations
-
 import time
 from dataclasses import dataclass, field
 from typing import Any

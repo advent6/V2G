@@ -10,8 +10,6 @@ Miner 累积损伤做独立校核.
 - lambda_thr: 元/kWh 电池侧吞吐, lambda_thr = lambda_dis/(1+1/eta_dis).
 """
 
-from __future__ import annotations
-
 import math
 from dataclasses import dataclass, field
 

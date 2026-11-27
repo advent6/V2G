@@ -38,6 +38,8 @@ python3 -m venv --system-site-packages .venv
 
 部署时在 https://share.streamlit.io 选择仓库 `advent6/V2G`, 分支 `main`, 入口 `app.py`. 若云端仍误用 Poetry, 确认 `requirements.txt` 在仓库根目录且已被推送到 `main`.
 
+如果日志出现 Python 3.14 的 `AttributeError: 'NoneType' object has no attribute '__dict__'` 或 `KeyError: 'v2g.xxx'`, 这是 Cloud 默认 Python 3.14 与本地模块加载的兼容问题. 我们在 dataclass 模块中去掉了 `from __future__ import annotations` 作为兼容; 若仍复现, 在部署的 Advanced settings 选择 Python 3.12 后重新部署(Python 版本部署后不能直接改, 需删除重建).
+
 ## 数据
 
 ### 合成车队(默认, 离线可复现)
