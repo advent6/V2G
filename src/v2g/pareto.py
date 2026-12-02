@@ -44,6 +44,7 @@ def _schedule_metrics(
     method: str,
     weight: float | None = None,
     epsilon: float | None = None,
+    shortfall_penalty_rate: float = 0.0,
 ) -> dict[str, Any]:
     cap_map = {v.vehicle_id: v.capacity_kwh for v in fleet.vehicles}
     caps = np.array([cap_map.get(vid, battery.capacity_kwh) for vid in schedule.vehicle_ids])
@@ -60,6 +61,7 @@ def _schedule_metrics(
         else 0.0
     )
     shortfall = float(np.sum(schedule.shortfall_kwh)) if schedule.shortfall_kwh.size else 0.0
+    shortfall_penalty = float(shortfall_penalty_rate) * shortfall
     satisfied = (
         float(np.mean(schedule.shortfall_kwh <= 1e-6))
         if schedule.shortfall_kwh.size
@@ -77,6 +79,9 @@ def _schedule_metrics(
         "discharge_kwh_ac": float(schedule.p_dis.sum() * fleet.dt_h),
         "peak_import_kw": float(schedule.p_imp.max()) if schedule.p_imp.size else 0.0,
         "shortfall_kwh": shortfall,
+        "shortfall_penalty_cny": shortfall_penalty,
+        "f1_with_planned_shortfall_cny": schedule.f1 + shortfall_penalty,
+        "shortfall_basis": "planned_declared_or_robust",
         "satisfaction_rate": satisfied,
         "solve_time_s": float(schedule.solver.get("runtime_s", 0.0) or 0.0),
         "mip_gap": schedule.solver.get(
@@ -236,6 +241,7 @@ def pareto_front(
                 battery,
                 next_id,
                 method=key,
+                shortfall_penalty_rate=float(opt_config.shortfall_penalty),
             )
         )
         schedules[next_id] = sched
@@ -267,6 +273,7 @@ def pareto_front(
                     next_id,
                     method="epsilon",
                     epsilon=float(eps),
+                    shortfall_penalty_rate=float(opt_config.shortfall_penalty),
                 )
             )
             schedules[next_id] = sched
@@ -305,6 +312,7 @@ def pareto_front(
                     next_id,
                     method="weighted",
                     weight=float(weight),
+                    shortfall_penalty_rate=float(opt_config.shortfall_penalty),
                 )
             )
             schedules[next_id] = sched

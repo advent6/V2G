@@ -215,6 +215,8 @@ def aggregate_results(detail: pd.DataFrame) -> pd.DataFrame:
         "discharge_kwh_ac",
         "soc_satisfaction_rate",
         "shortfall_kwh",
+        "avoidable_shortfall_kwh",
+        "infeasible_shortfall_kwh",
         "shortfall_penalty_cny",
         "efc_total",
         "solve_time_s",

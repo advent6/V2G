@@ -115,9 +115,8 @@ def test_peak_is_capped_for_optimizer() -> None:
     assert result.metrics["overload_kwh"] <= 10.0
 
 
-def test_shortfall_penalty_is_wired_into_cost() -> None:
-    """未达标缺口应货币化计入净成本, 避免"少充电省成本"的虚假收益."""
-    # 实际离网(4)早于声明离网(8), 确定性策略按声明离网充电, 会产生缺口.
+def test_shortfall_penalty_excludes_infeasible_demand() -> None:
+    """物理不可行缺口不应计入策略惩罚."""
     vehicle = make_vehicle(
         "V1", arrival=0, departure_declared=8, departure_actual=4,
         e0=5.0, e_req=40.0, capacity=60.0, p_ch=7.0,
@@ -133,18 +132,43 @@ def test_shortfall_penalty_is_wired_into_cost() -> None:
     )
     m = result.metrics
     assert m["shortfall_kwh"] > 0
-    assert m["shortfall_penalty_cny"] == pytest.approx(
-        5.0 * m["shortfall_kwh"]
+    assert m["infeasible_shortfall_kwh"] > 0
+    assert m["avoidable_shortfall_kwh"] == pytest.approx(0.0)
+    assert m["shortfall_penalty_cny"] == pytest.approx(0.0)
+    assert m["net_cost_with_deg_cny"] == pytest.approx(
+        m["net_energy_cost_cny"] + m["degradation_cost_cny"]
     )
-    # 净成本 = 能源成本 + 退化成本 + 缺口惩罚
+
+
+def test_shortfall_penalty_is_wired_into_avoidable_cost() -> None:
+    """可避免缺口应货币化计入净成本."""
+    from v2g.tariff import Tariff
+
+    charge = tuple([1.0] * 4 + [0.2] * 20)
+    feedin = tuple([0.3] * 24)
+    tariff = Tariff(name="test_avoidable", charge_price_24=charge, feedin_price_24=feedin)
+    vehicle = make_vehicle(
+        "V1", arrival=0, departure_declared=8, departure_actual=4,
+        e0=30.0, e_req=35.0, capacity=60.0, p_ch=7.0,
+    )
+    fleet = make_fleet([vehicle], tariff)
+    opt = OptimizationConfig(shortfall_penalty=5.0)
+    result = run_simulation(
+        fleet,
+        BatteryConfig(),
+        opt,
+        strategy="deterministic",
+        mpc_enabled=False,
+    )
+    m = result.metrics
+    assert m["shortfall_kwh"] > 0
+    assert m["infeasible_shortfall_kwh"] == pytest.approx(0.0)
+    assert m["avoidable_shortfall_kwh"] > 0
+    assert m["shortfall_penalty_cny"] == pytest.approx(
+        5.0 * m["avoidable_shortfall_kwh"]
+    )
     assert m["net_cost_with_deg_cny"] == pytest.approx(
         m["net_energy_cost_cny"] + m["degradation_cost_cny"] + m["shortfall_penalty_cny"]
-    )
-    # 带调峰口径也包含缺口惩罚
-    assert m["ev_net_cost_with_peak_cny"] == pytest.approx(
-        m["net_energy_cost_cny"] - m["baseload_energy_cost_cny"]
-        + m["degradation_cost_cny"] + m["shortfall_penalty_cny"]
-        - m["peak_incentive_revenue_cny"] + m["overload_penalty_cny"]
     )
 
 

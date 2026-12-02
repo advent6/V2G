@@ -407,6 +407,8 @@ def run_simulation(
             0.0, (v.departure_actual_step - v.arrival_step) * dt_h
         )
         infeasible = max(0.0, v.e_req_actual_kwh - max_possible)
+        infeasible_part = min(shortfall, infeasible)
+        avoidable_part = max(0.0, shortfall - infeasible_part)
         vehicle_rows.append(
             {
                 "车辆": v.vehicle_id,
@@ -419,6 +421,8 @@ def run_simulation(
                 "最终 SOC": round(float(final_soc[i]) / v.capacity_kwh, 4),
                 "最终电量 kWh": round(float(final_soc[i]), 3),
                 "缺口 kWh": round(shortfall, 4),
+                "可避免缺口 kWh": round(avoidable_part, 4),
+                "物理不可行缺口 kWh": round(infeasible_part, 4),
                 "达标": bool(shortfall <= 1e-6),
                 "物理不可行需求 kWh": round(infeasible, 4),
                 "充电量 kWh": round(float(p_ch_matrix[i].sum() * dt_h), 3),
@@ -464,7 +468,12 @@ def run_simulation(
     overload_penalty = float(opt_config.overload_penalty_cny_per_kwh) * overload_kwh
     # 未达标缺口货币化: 避免"靠不充满电省成本"的虚假收益. 与越限惩罚一样单列.
     shortfall_kwh = float(vehicles_df["缺口 kWh"].sum())
-    shortfall_cost = float(opt_config.shortfall_penalty) * shortfall_kwh
+    infeasible_shortfall_kwh = float(vehicles_df["物理不可行缺口 kWh"].sum())
+    avoidable_shortfall_kwh = float(vehicles_df["可避免缺口 kWh"].sum())
+    # 用户需求是 MILP 硬约束; 缺口惩罚是评估层可靠性成本, 不作为决策变量.
+    # 只惩罚策略可避免的缺口, 物理不可行部分单列, 避免把"用户请求本身不可达"
+    # 算成策略责任.
+    shortfall_cost = float(opt_config.shortfall_penalty) * avoidable_shortfall_kwh
     ev_net_cost = net_energy_cost - baseload_cost + deg_cost + shortfall_cost
     ev_net_cost_with_peak = ev_net_cost - peak_incentive_revenue + overload_penalty
     net_series = steps_df["站点净负荷 kW"].to_numpy(dtype=float)
@@ -494,6 +503,7 @@ def run_simulation(
         "overload_penalty_cny": overload_penalty,
         "shortfall_penalty_cny_per_kwh": float(opt_config.shortfall_penalty),
         "shortfall_penalty_cny": shortfall_cost,
+        "shortfall_penalty_basis": "avoidable_only",
         "baseload_energy_cost_cny": baseload_cost,
         "ev_charge_cost_cny": ev_charge_cost,
         "ev_net_cost_cny": ev_net_cost,
@@ -515,6 +525,8 @@ def run_simulation(
         "simultaneous_charge_discharge_steps": simultaneous_steps,
         "soc_satisfaction_rate": float(vehicles_df["达标"].mean()) if n else 0.0,
         "shortfall_kwh": shortfall_kwh,
+        "avoidable_shortfall_kwh": avoidable_shortfall_kwh,
+        "infeasible_shortfall_kwh": infeasible_shortfall_kwh,
         "infeasible_request_rate": float((vehicles_df["物理不可行需求 kWh"] > 1e-6).mean()) if n else 0.0,
         "efc_total": float(vehicles_df["EFC"].sum()),
         "efc_mean": float(vehicles_df["EFC"].mean()) if n else 0.0,
@@ -683,6 +695,8 @@ def suite_summary(results: dict[str, SimulationResult]) -> pd.DataFrame:
         "discharge_kwh_ac",
         "soc_satisfaction_rate",
         "shortfall_kwh",
+        "avoidable_shortfall_kwh",
+        "infeasible_shortfall_kwh",
         "shortfall_penalty_cny",
         "efc_total",
         "solve_time_s",

@@ -55,7 +55,7 @@ python -m v2g.cli sensitivity --config config/experiments/demo.toml
 
 ### 可靠性
 - SOC 达标率(实际离网 vs 实际需求).
-- 缺口 kWh, 物理不可行需求比例.
+- 缺口 kWh, 可避免缺口, 物理不可行缺口/比例, 缺口惩罚.
 - 声明离网与实际离网的残差覆盖率.
 
 ### 电池

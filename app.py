@@ -941,10 +941,12 @@ def main() -> None:
                         "point_id",
                         "method",
                         "f1_cny",
+                        "f1_with_planned_shortfall_cny",
                         "f2_cny",
                         "efc_total",
                         "peak_import_kw",
                         "shortfall_kwh",
+                        "shortfall_penalty_cny",
                         "mip_gap",
                     ]
                 ],

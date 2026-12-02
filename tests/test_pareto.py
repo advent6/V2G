@@ -48,6 +48,13 @@ def test_pareto_front_is_non_dominated() -> None:
     assert abs(result.payoff["f1_nadir"] - points["f1_cny"].max()) < 1e-6
     assert abs(result.payoff["f2_ideal"] - points["f2_cny"].min()) < 1e-6
     assert abs(result.payoff["f2_nadir"] - points["f2_cny"].max()) < 1e-6
+    assert "shortfall_penalty_cny" in points
+    assert "f1_with_planned_shortfall_cny" in points
+    assert (points["shortfall_penalty_cny"] >= 0).all()
+    assert (
+        (points["f1_with_planned_shortfall_cny"] - points["f1_cny"]
+         - points["shortfall_penalty_cny"]).abs() < 1e-6
+    ).all()
 
 
 def test_weighted_pareto_is_non_dominated() -> None:
