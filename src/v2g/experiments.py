@@ -215,6 +215,7 @@ def aggregate_results(detail: pd.DataFrame) -> pd.DataFrame:
         "discharge_kwh_ac",
         "soc_satisfaction_rate",
         "shortfall_kwh",
+        "shortfall_penalty_cny",
         "efc_total",
         "solve_time_s",
     ]
@@ -379,6 +380,7 @@ def write_markdown_summary(summary: pd.DataFrame, path: str | Path) -> Path:
             "peak_reduction_vs_uncontrolled_pct_mean",
             "soc_satisfaction_rate_mean",
             "shortfall_kwh_mean",
+            "shortfall_penalty_cny_mean",
             "efc_total_mean",
         ]
         available = [c for c in cols if c in summary.columns]

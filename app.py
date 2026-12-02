@@ -384,7 +384,7 @@ def _pareto_figure(result: ParetoResult) -> go.Figure:
 def _kpi(result: SimulationResult) -> None:
     m = result.metrics
     cols = st.columns(6)
-    cols[0].metric("车队净成本（含退化+调峰）", f"{m.get('ev_net_cost_with_peak_cny', 0):.1f} 元/日")
+    cols[0].metric("车队净成本（含退化、缺口、越限与调峰）", f"{m.get('ev_net_cost_with_peak_cny', 0):.1f} 元/日")
     cols[1].metric("相对 V1G 总增量", f"{m.get('net_benefit_vs_v1g_total_cny', 0):+.1f} 元/日")
     cols[2].metric("峰值削减", f"{m.get('peak_reduction_vs_uncontrolled_pct', 0):.1f} %")
     cols[3].metric("SOC 达标率", f"{m.get('soc_satisfaction_rate', 0) * 100:.1f} %")
