@@ -25,7 +25,7 @@ from plotly.subplots import make_subplots
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from v2g.battery import LambdaCalibration
-from v2g.config import REPO_ROOT, load_config
+from v2g.config import BatteryConfig, REPO_ROOT, load_config
 from v2g.data_acn import (
     AcnDataError,
     build_fleet_from_acn,
@@ -293,7 +293,7 @@ def _soc_heatmap(result: SimulationResult, fleet: FleetDay) -> go.Figure:
     return fig
 
 
-def _vehicle_figure(result: SimulationResult, fleet: FleetDay, vid: str) -> go.Figure:
+def _vehicle_figure(result: SimulationResult, fleet: FleetDay, vid: str, battery: BatteryConfig) -> go.Figure:
     idx = result.vehicle_ids.index(vid)
     vehicle = next(v for v in fleet.vehicles if v.vehicle_id == vid)
     cap = vehicle.capacity_kwh
@@ -306,8 +306,8 @@ def _vehicle_figure(result: SimulationResult, fleet: FleetDay, vid: str) -> go.F
     for step in range(fleet.steps + 1):
         left = max(0.0, (vehicle.departure_declared_step - step) * fleet.dt_h)
         lower = max(
-            APP_CONFIG.battery.soc_min,
-            vehicle.soc_req_declared - APP_CONFIG.battery.eta_ch * vehicle.p_ch_max_kw * left / cap,
+            battery.soc_min,
+            vehicle.soc_req_declared - battery.eta_ch * vehicle.p_ch_max_kw * left / cap,
         )
         envelope.append(lower * 100)
     fig = make_subplots(
@@ -519,6 +519,7 @@ def _run_scenario(
         "buffer_steps": buffer_steps,
         "results": results,
         "source_label": source_label,
+        "tariff_info": tariff_info,
         "params": {
             "source": source,
             "tariff": tariff_name,
@@ -669,7 +670,8 @@ def sidebar() -> dict[str, Any]:
         st.divider()
         n_vehicles = st.slider("车队规模", 5, 40, 30, step=5)
         tariff_names = cached_tariff_names()
-        default_tariff_index = tariff_names.index("gd_2026") if "gd_2026" in tariff_names else 0
+        default_tariff = APP_CONFIG.simulation.default_tariff
+        default_tariff_index = tariff_names.index(default_tariff) if default_tariff in tariff_names else 0
         tariff_name = st.selectbox("电价场景", tariff_names, index=default_tariff_index)
         chemistry = st.selectbox("电池化学", ["LFP", "NMC"])
         participation = st.slider("用户参与率", 0.2, 1.0, 0.6, step=0.1)
@@ -679,12 +681,16 @@ def sidebar() -> dict[str, Any]:
             "调峰容量结算 元/kW/日", 0.0, 5.0, 0.0, step=0.5,
             help="合成调峰容量补偿情景，默认 0；用于体现调峰收益，不是真实市场报价",
         )
+        strategy_options = ["robust", "deterministic", "no_degradation"]
+        default_strategy = APP_CONFIG.simulation.default_strategy
+        strategy_index = strategy_options.index(default_strategy) if default_strategy in strategy_options else 0
         strategy = st.selectbox(
             "调度策略",
-            ["robust", "deterministic", "no_degradation"],
+            strategy_options,
+            index=strategy_index,
             format_func=lambda x: STRATEGY_LABELS[x],
         )
-        mpc_enabled = st.checkbox("启用滚动 MPC", value=True)
+        mpc_enabled = st.checkbox("启用滚动 MPC", value=APP_CONFIG.simulation.mpc_enabled)
         seed = st.number_input("随机种子", min_value=0, max_value=99999, value=42, step=1)
         st.caption("在线建议 40 辆以内；单次求解 10 s。完整实验请用 CLI 离线运行。")
         run = st.button("运行仿真", type="primary", width="stretch")
@@ -894,7 +900,7 @@ def main() -> None:
         )
         result = results[selected]
         vid = st.selectbox("车辆", result.vehicle_ids, key="vehicle_id")
-        st.plotly_chart(_vehicle_figure(result, fleet, vid), width="stretch", key="vehicle_chart")
+        st.plotly_chart(_vehicle_figure(result, fleet, vid, battery), width="stretch", key="vehicle_chart")
         row = result.vehicles[result.vehicles["车辆"] == vid].iloc[0]
         cols = st.columns(5)
         cols[0].metric("最终 SOC", f"{row['最终 SOC'] * 100:.1f} %")

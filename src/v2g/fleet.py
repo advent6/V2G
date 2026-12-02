@@ -196,7 +196,6 @@ class FleetDay:
         oracle: bool = False,
         soc_now: dict[str, float] | None = None,
         connected_ids: set[str] | None = None,
-        include_future_arrivals: bool = True,
     ) -> list[HorizonVehicle]:
         """构造相对当前时刻的车辆视图.
 

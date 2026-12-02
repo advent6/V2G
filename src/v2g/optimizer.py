@@ -126,9 +126,7 @@ def build_model(
     f1_ref: tuple[float, float] | None = None,
     f2_ref: tuple[float, float] | None = None,
     dt_h: float = 0.25,
-    demand_charge_cny_per_kw_month: float = 0.0,
     terminal_value_per_kwh: float = 0.0,
-    peak_reference_kw: float = 0.0,
     peak_incentive_cny_per_kw_day: float = 0.0,
     peak_floor_kw: float = 0.0,
 ) -> tuple[pyo.ConcreteModel, dict[str, Any]]:
@@ -313,8 +311,6 @@ def build_model(
     # 常数项 peak_reference 不影响 argmin, 因此目标中只保留 +incentive*z_peak.
     peak_term = float(peak_incentive_cny_per_kw_day) * (model.z_peak - float(peak_floor_kw))
     f1 = f1_operations - terminal_credit + overload_penalty + peak_term
-    if demand_charge_cny_per_kw_month > 0:
-        f1 = f1 + (float(demand_charge_cny_per_kw_month) / 30.0) * model.z_peak
     model.f1_operations_expr = f1_operations
     model.terminal_credit_expr = terminal_credit
     model.overload_penalty_expr = overload_penalty
@@ -360,7 +356,6 @@ def build_model(
         "e_req_eff_kwh": e_req_eff,
         "shortfall_kwh": shortfall,
         "lambda_thr": float(lambda_thr),
-        "peak_reference_kw": float(peak_reference_kw),
         "objective": objective,
     }
     return model, meta
@@ -439,7 +434,6 @@ def solve_horizon(
     f1_ref: tuple[float, float] | None = None,
     f2_ref: tuple[float, float] | None = None,
     time_config: TimeConfig | None = None,
-    demand_charge_cny_per_kw_month: float = 0.0,
     peak_floor_kw: float = 0.0,
 ) -> Schedule:
     """求解一个滚动时域."""
@@ -468,7 +462,6 @@ def solve_horizon(
     if remaining.size == 0:
         remaining = charge
     terminal_value = float(np.mean(remaining)) / battery.eta_ch + lam
-    peak_reference = float(fleet.uncontrolled_net_kw().max())
     model, meta = build_model(
         vehicles,
         fleet.baseload_kw[t0 : t0 + H],
@@ -483,9 +476,7 @@ def solve_horizon(
         f1_ref=f1_ref,
         f2_ref=f2_ref,
         dt_h=dt_h,
-        demand_charge_cny_per_kw_month=demand_charge_cny_per_kw_month,
         terminal_value_per_kwh=terminal_value,
-        peak_reference_kw=peak_reference,
         peak_incentive_cny_per_kw_day=float(
             opt_config.peak_incentive_cny_per_kw_day
         ),

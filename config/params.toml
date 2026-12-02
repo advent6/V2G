@@ -29,7 +29,6 @@ time_limit_s = 10.0
 mip_gap = 0.005
 pareto_points = 8
 shortfall_penalty = 5.0
-demand_charge_enabled = false
 prevent_site_simultaneous = true
 overload_penalty_cny_per_kwh = 1.0
 peak_incentive_cny_per_kw_day = 0.0

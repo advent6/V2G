@@ -274,11 +274,10 @@ def run_sensitivity(
     )
 
     def _run(label: str, fleet: FleetDay, lam_scale: float, tariff_obj: Tariff) -> None:
-        trial_battery = battery
         lam = calibration.lambda_thr * lam_scale
         result = run_strategy_suite(
             fleet,
-            trial_battery,
+            battery,
             app_config.optimization,
             strategies=("uncontrolled", "v1g", "robust"),
             buffer_steps=buffer_steps,

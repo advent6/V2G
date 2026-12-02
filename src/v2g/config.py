@@ -156,7 +156,6 @@ class OptimizationConfig(BaseModel):
     mip_gap: float = Field(0.005, ge=0, le=1)
     pareto_points: int = Field(8, ge=3, le=30)
     shortfall_penalty: float = Field(5.0, ge=0, description="元/kWh 未达标缺口")
-    demand_charge_enabled: bool = False
     prevent_site_simultaneous: bool = True
     overload_penalty_cny_per_kwh: float = Field(
         1.0, ge=0, description="站点变压器越限惩罚, 元/kWh"

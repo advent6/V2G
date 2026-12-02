@@ -130,11 +130,11 @@ f2 = lambda_thr * sum_t dt*(eta_ch*sum_i p_ch[i,t] + (1/eta_dis)*sum_i p_dis[i,t
 站点净成本包含基础负荷电费, 不能直接回答"车主赚不赚钱". 报告同时给出:
 
 ```
-ev_net_cost = (站点净电费 - 基础负荷电费) + 退化成本
-ev_net_cost_with_peak = ev_net_cost - 调峰容量结算
+ev_net_cost = (站点净电费 - 基础负荷电费) + 退化成本 + 缺口惩罚
+ev_net_cost_with_peak = ev_net_cost - 调峰容量结算 + 越限惩罚
 ```
 
-其中"站点净电费 - 基础负荷电费"把 V2G 对站点进口/出口的影响归因给车队. 该口径仍不包含双向桩 CAPEX, 平台分成与用户补偿; 这些需在商业账本中单列.
+其中"站点净电费 - 基础负荷电费"把 V2G 对站点进口/出口的影响归因给车队. 缺口惩罚为 `shortfall_penalty`(元/kWh)乘以闭环实现缺口(实际需求 - 实际终态电量), 避免"靠不充满电省成本"的虚假收益; 越限惩罚为站点变压器越限电量按 `overload_penalty` 计价. 该口径仍不包含双向桩 CAPEX, 平台分成与用户补偿; 这些需在商业账本中单列.
 
 ## 6. 电池退化标定
 
@@ -158,7 +158,7 @@ lambda_dis = lambda_dis_ref*(D_med/D_ref)^(k-1)
 lambda_thr = lambda_dis/2.0
 ```
 
-标定流程: 用参考 lambda 求一轮调度 -> 对 SOC 轨迹做雨流计数 -> 取 DoD 中位数 -> 更新 lambda -> 重跑 1-2 次. 测试日不调参.
+标定流程: 用参考 lambda 求一轮调度 -> 对 SOC 轨迹做雨流计数 -> 取 DoD 中位数 -> 更新 lambda. 当前实现为单次标定(不迭代), 因为 DoD 中位数对 lambda 的变化不敏感; 如需收敛可在此基础上再做固定点迭代. 测试日不调参.
 
 评估层用雨流 + Miner 累积损伤独立校核, 报告 EFC, DoD 分布, 循环/日历容量损失, 等效 lambda 与优化 lambda 的比值. 线性吞吐是代理模型, 不预测绝对 SOH.
 

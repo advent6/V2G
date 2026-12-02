@@ -233,7 +233,6 @@ def run_simulation(
             day_ahead_schedule = None
 
     rows: list[dict[str, Any]] = []
-    curtailed_charge_kwh = 0.0
     peak_so_far_kw = 0.0
     for t in range(steps):
         event_trigger = False
@@ -463,7 +462,10 @@ def run_simulation(
         np.sum(np.maximum(0.0, p_imp_series - fleet.site_limit_kw)) * dt_h
     )
     overload_penalty = float(opt_config.overload_penalty_cny_per_kwh) * overload_kwh
-    ev_net_cost = net_energy_cost - baseload_cost + deg_cost
+    # 未达标缺口货币化: 避免"靠不充满电省成本"的虚假收益. 与越限惩罚一样单列.
+    shortfall_kwh = float(vehicles_df["缺口 kWh"].sum())
+    shortfall_cost = float(opt_config.shortfall_penalty) * shortfall_kwh
+    ev_net_cost = net_energy_cost - baseload_cost + deg_cost + shortfall_cost
     ev_net_cost_with_peak = ev_net_cost - peak_incentive_revenue + overload_penalty
     net_series = steps_df["站点净负荷 kW"].to_numpy(dtype=float)
     simultaneous_steps = int(
@@ -482,14 +484,16 @@ def run_simulation(
         "export_revenue_cny": export_revenue,
         "net_energy_cost_cny": net_energy_cost,
         "degradation_cost_cny": deg_cost,
-        "net_cost_with_deg_cny": net_energy_cost + deg_cost,
+        "net_cost_with_deg_cny": net_energy_cost + deg_cost + shortfall_cost,
         "peak_incentive_cny_per_kw_day": float(
             opt_config.peak_incentive_cny_per_kw_day
         ),
         "peak_reference_kw": peak_reference,
         "peak_incentive_revenue_cny": peak_incentive_revenue,
-        "net_cost_with_deg_and_peak_cny": net_energy_cost + deg_cost - peak_incentive_revenue + overload_penalty,
+        "net_cost_with_deg_and_peak_cny": net_energy_cost + deg_cost + shortfall_cost - peak_incentive_revenue + overload_penalty,
         "overload_penalty_cny": overload_penalty,
+        "shortfall_penalty_cny_per_kwh": float(opt_config.shortfall_penalty),
+        "shortfall_penalty_cny": shortfall_cost,
         "baseload_energy_cost_cny": baseload_cost,
         "ev_charge_cost_cny": ev_charge_cost,
         "ev_net_cost_cny": ev_net_cost,
@@ -505,13 +509,12 @@ def run_simulation(
         "load_variance_kw2": float(np.var(net_series)) if net_series.size else 0.0,
         "load_factor": float(net_series.mean() / max(net_series.max(), 1e-9)) if net_series.size else 0.0,
         "overload_kwh": overload_kwh,
-        "curtailed_charge_kwh": float(curtailed_charge_kwh),
         "valley_charge_kwh": float(
             np.sum(steps_df.loc[steps_df["谷时"], "EV 充电 kW"]) * dt_h
         ),
         "simultaneous_charge_discharge_steps": simultaneous_steps,
         "soc_satisfaction_rate": float(vehicles_df["达标"].mean()) if n else 0.0,
-        "shortfall_kwh": float(vehicles_df["缺口 kWh"].sum()),
+        "shortfall_kwh": shortfall_kwh,
         "infeasible_request_rate": float((vehicles_df["物理不可行需求 kWh"] > 1e-6).mean()) if n else 0.0,
         "efc_total": float(vehicles_df["EFC"].sum()),
         "efc_mean": float(vehicles_df["EFC"].mean()) if n else 0.0,
@@ -680,6 +683,7 @@ def suite_summary(results: dict[str, SimulationResult]) -> pd.DataFrame:
         "discharge_kwh_ac",
         "soc_satisfaction_rate",
         "shortfall_kwh",
+        "shortfall_penalty_cny",
         "efc_total",
         "solve_time_s",
         "mip_gap_max",

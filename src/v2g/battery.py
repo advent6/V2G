@@ -7,7 +7,7 @@ Miner 累积损伤做独立校核.
 关键口径:
 - 所有吞吐与放电量均为电池侧 kWh.
 - lambda_dis: 元/kWh 电池侧放电.
-- lambda_thr: 元/kWh 电池侧吞吐, lambda_thr = lambda_dis/(1+1/eta_dis).
+- lambda_thr: 元/kWh 电池侧吞吐, lambda_thr = lambda_dis/2.
 """
 
 import math

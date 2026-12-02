@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from v2g.config import BatteryConfig, OptimizationConfig
 from v2g.fleet import estimate_buffer_steps, generate_synthetic_fleet
@@ -12,6 +13,8 @@ from v2g.simulation import (
     run_strategy_suite,
 )
 from v2g.tariff import load_tariff
+
+from conftest import make_fleet, make_vehicle
 
 
 def _setup(seed: int = 5, n: int = 8):
@@ -110,6 +113,84 @@ def test_peak_is_capped_for_optimizer() -> None:
     )
     assert result.metrics["peak_import_kw"] <= fleet.site_limit_kw * 1.02
     assert result.metrics["overload_kwh"] <= 10.0
+
+
+def test_shortfall_penalty_is_wired_into_cost() -> None:
+    """未达标缺口应货币化计入净成本, 避免"少充电省成本"的虚假收益."""
+    # 实际离网(4)早于声明离网(8), 确定性策略按声明离网充电, 会产生缺口.
+    vehicle = make_vehicle(
+        "V1", arrival=0, departure_declared=8, departure_actual=4,
+        e0=5.0, e_req=40.0, capacity=60.0, p_ch=7.0,
+    )
+    fleet = make_fleet([vehicle], load_tariff("flat"))
+    opt = OptimizationConfig(shortfall_penalty=5.0)
+    result = run_simulation(
+        fleet,
+        BatteryConfig(),
+        opt,
+        strategy="deterministic",
+        mpc_enabled=False,
+    )
+    m = result.metrics
+    assert m["shortfall_kwh"] > 0
+    assert m["shortfall_penalty_cny"] == pytest.approx(
+        5.0 * m["shortfall_kwh"]
+    )
+    # 净成本 = 能源成本 + 退化成本 + 缺口惩罚
+    assert m["net_cost_with_deg_cny"] == pytest.approx(
+        m["net_energy_cost_cny"] + m["degradation_cost_cny"] + m["shortfall_penalty_cny"]
+    )
+    # 带调峰口径也包含缺口惩罚
+    assert m["ev_net_cost_with_peak_cny"] == pytest.approx(
+        m["net_energy_cost_cny"] - m["baseload_energy_cost_cny"]
+        + m["degradation_cost_cny"] + m["shortfall_penalty_cny"]
+        - m["peak_incentive_revenue_cny"] + m["overload_penalty_cny"]
+    )
+
+
+def test_energy_conservation_per_vehicle() -> None:
+    """执行层单车 SOC 变化应精确等于充放电积分(eta 已换算)."""
+    fleet, battery, opt, buffer, calibration = _setup(seed=7, n=8)
+    result = run_simulation(
+        fleet,
+        battery,
+        opt,
+        strategy="robust",
+        mpc_enabled=True,
+        buffer_steps=buffer,
+        lambda_calibration=calibration,
+        horizon_steps=32,
+        day_ahead=False,
+    )
+    dt = fleet.dt_h
+    for i, v in enumerate(fleet.vehicles):
+        delta = float(result.soc_kwh[i, -1] - v.e0_kwh)
+        expected = dt * (
+            battery.eta_ch * float(result.p_ch_kw[i].sum())
+            - float(result.p_dis_kw[i].sum()) / battery.eta_dis
+        )
+        assert abs(delta - expected) < 1e-6 * max(1.0, v.capacity_kwh)
+
+
+def test_no_discharge_when_all_unwilling() -> None:
+    """参与率为 0 时, 任何策略都不应放电, 参与率指标为 0."""
+    battery = BatteryConfig()
+    opt = OptimizationConfig()
+    fleet = generate_synthetic_fleet(
+        n_vehicles=6, n_evse=6, seed=5, participation=0.0,
+        tariff=load_tariff("gd_2026"),
+    )
+    result = run_simulation(
+        fleet,
+        battery,
+        opt,
+        strategy="robust",
+        mpc_enabled=True,
+        horizon_steps=16,
+        day_ahead=False,
+    )
+    assert result.metrics["discharge_kwh_ac"] == 0.0
+    assert result.metrics["participation_rate"] == 0.0
 
 
 def test_soc_stays_within_bounds() -> None:
