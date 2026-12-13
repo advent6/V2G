@@ -234,6 +234,7 @@ def run_simulation(
 
     rows: list[dict[str, Any]] = []
     peak_so_far_kw = 0.0
+    day_start_hour = int(fleet.metadata.get("day_start_hour", 0))
     for t in range(steps):
         event_trigger = False
         # 到达
@@ -356,10 +357,13 @@ def run_simulation(
         peak_so_far_kw = max(peak_so_far_kw, p_imp)
         charge_price = float(fleet.tariff.charge_96[t])
         feedin_price = float(fleet.tariff.feedin_96[t])
+        total_minutes = int(round((day_start_hour + t * dt_h) * 60))
+        clock_h = (total_minutes // 60) % 24
+        clock_m = total_minutes % 60
         rows.append(
             {
                 "时段": t,
-                "时刻": f"{int((t * dt_h) % 24):02d}:{int((t * dt_h % 1) * 60):02d}",
+                "时刻": f"{clock_h:02d}:{clock_m:02d}",
                 "基础负荷 kW": float(fleet.baseload_kw[t]),
                 "EV 充电 kW": ev_ch,
                 "EV 放电 kW": ev_dis,
