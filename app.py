@@ -236,11 +236,54 @@ def _inject_custom_css() -> None:
         .v2g-preset-card {
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
+            border-top: 4px solid #0F766E;
             border-radius: 12px;
             padding: 1rem 1.15rem;
-            min-height: 118px;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+            min-height: 156px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            box-sizing: border-box;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
             margin-bottom: 0.6rem;
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .v2g-preset-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 22px rgba(15, 23, 42, 0.12);
+        }
+        .v2g-preset-teal { border-top-color: #0F766E; }
+        .v2g-preset-amber { border-top-color: #D97706; }
+        .v2g-preset-blue { border-top-color: #2563EB; }
+        .v2g-preset-badge {
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 0.12rem 0.55rem;
+            border-radius: 999px;
+            margin-bottom: 0.45rem;
+        }
+        .v2g-badge-teal { background: #CCFBF1; color: #0F766E; }
+        .v2g-badge-amber { background: #FEF3C7; color: #B45309; }
+        .v2g-badge-blue { background: #DBEAFE; color: #1D4ED8; }
+        .v2g-preset-meta {
+            margin-top: 0.7rem;
+            font-size: 0.76rem;
+            color: #64748B;
+            font-weight: 500;
+        }
+        .v2g-section-spacer { height: 0.75rem; }
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"] {
+            border-radius: 10px;
+            font-weight: 600;
+            padding-top: 0.55rem;
+            padding-bottom: 0.55rem;
+            box-shadow: 0 4px 12px rgba(15, 118, 110, 0.25);
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"]:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 8px 18px rgba(15, 118, 110, 0.32);
         }
         .v2g-card-title {
             font-size: 0.96rem;
@@ -531,10 +574,10 @@ def _calibration_fleet(
 def _render_hero(run_data: dict[str, Any] | None) -> None:
     if run_data is None:
         pills = [
-            "开源求解器 · HiGHS MILP",
-            "感知—决策—执行滚动闭环",
-            "DoD 感知退化 + 分位数鲁棒",
-            "支持多目标 Pareto 前沿",
+            "开源求解器 · HiGHS",
+            "车网协同 · 滚动闭环调度",
+            "兼顾电池健康与防提前离网",
+            "支持收益—寿命多目标权衡",
         ]
     else:
         p = run_data["params"]
@@ -544,7 +587,7 @@ def _render_hero(run_data: dict[str, Any] | None) -> None:
             f"电价 · {run_data['tariff'].name}",
             f"车队 · {len(fleet.vehicles)} 辆 / {p['chemistry']}",
             f"策略 · {STRATEGY_LABELS.get(p['strategy'], p['strategy'])}",
-            f"MPC · {'滚动重优化' if p['mpc'] else '日前开环'}",
+            f"调度模式 · {'滚动重优化' if p['mpc'] else '日前开环'}",
             f"调峰结算 · {p['peak_incentive']:.1f} 元/kW/日",
         ]
     pills_html = "".join(f'<span class="v2g-pill">{text}</span>' for text in pills)
@@ -553,7 +596,7 @@ def _render_hero(run_data: dict[str, Any] | None) -> None:
         <div class="v2g-hero">
             <div class="v2g-hero-title">⚡ 兼顾电池健康与用户意愿的 V2G 车队多目标优化调度系统</div>
             <div class="v2g-hero-sub">
-                车机智能体上报离网时间与期望 SOC → MILP 求解充放电功率 → 滚动 MPC 闭环执行与多维经济/健康结算
+                读取车机上报的用车需求 → 统筹电价套利、电网削峰与电池寿命 → 滚动闭环调度与多维结算
             </div>
             <div class="v2g-pill-row">{pills_html}</div>
         </div>
@@ -643,6 +686,29 @@ def _format_prov_value(key: str, val: Any) -> str:
     if isinstance(val, bool):
         return "是" if val else "否"
     return str(val)
+
+
+def _render_glossary(key_prefix: str) -> None:
+    """术语与符号说明：总览页用通俗语言，公式符号集中放在这里。"""
+    with st.expander("📖 核心术语与符号说明", expanded=False):
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {"术语/符号": "SOC", "通俗解释": "电池剩余电量百分比", "专业口径": "State of Charge，0–1 小数或百分比"},
+                    {"术语/符号": "DoD", "通俗解释": "一次充放电循环的深浅，越深损耗越大", "专业口径": "Depth of Discharge，雨流计数提取循环深度"},
+                    {"术语/符号": "λ_thr", "通俗解释": "电池折旧单价（每充放 1 kWh 的损耗成本）", "专业口径": "元/kWh 电池侧吞吐，λ_thr = λ_dis / 2，按 DoD 标定"},
+                    {"术语/符号": "1-α", "通俗解释": "防提前离网保障率", "专业口径": "离网时间分位数鲁棒缓冲的覆盖率"},
+                    {"术语/符号": "EFC", "通俗解释": "等效满循环次数", "专业口径": "电池侧总吞吐 / (2 × 容量)"},
+                    {"术语/符号": "V1G", "通俗解释": "只充电、不放电的谷时智能充电", "专业口径": "单向可控充电基线 (B1)"},
+                    {"术语/符号": "V2G", "通俗解释": "车辆可向电网放电", "专业口径": "Vehicle-to-Grid，双向充放电"},
+                    {"术语/符号": "MILP / MPC", "通俗解释": "把调度写成数学模型求最优，并随新信息滚动重算", "专业口径": "混合整数线性规划；模型预测控制"},
+                    {"术语/符号": "ε-约束 / Pareto", "通俗解释": "在“省钱”和“保护电池”之间找出不再能同时变好的折中方案", "专业口径": "固定 f2 上限、最小化 f1，扫描得到非支配前沿"},
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+            key=f"{key_prefix}_glossary_table",
+        )
 
 
 # 溯源表：左列（项目）固定窄宽，右列占满剩余空间
@@ -1062,12 +1128,12 @@ def sidebar() -> dict[str, Any]:
             format_func=lambda x: STRATEGY_LABELS[x],
         )
         coverage = st.slider(
-            "离网时间覆盖率 (1 - α)",
+            "防提前离网保障率",
             0.80,
             0.99,
             step=0.01,
             key="cfg_coverage",
-            help="用于分位数鲁棒离网缓冲，覆盖率越高越保守、达标率越高",
+            help="对应分位数鲁棒覆盖率 1-α：数值越高，系统为提前离网预留的充电缓冲越充裕，达标率越高，但会更保守。",
         )
         peak_incentive = st.slider(
             "调峰容量结算 (元/kW/日)",
@@ -1184,110 +1250,91 @@ def main() -> None:
     # ------------------------------------------------------------------
     if run_data is None:
         with tab_overview:
-            st.markdown("#### 快速体验预设场景")
-            st.caption("点击下方任一典型场景即可自动填入参数并完成闭环求解，也可直接在左侧自定义参数后点击「运行仿真」。")
-            p1, p2, p3 = st.columns(3)
-            with p1:
-                st.markdown(
-                    """
-                    <div class="v2g-preset-card">
-                        <div class="v2g-card-title">🏙️ 广东默认经济情景</div>
-                        <div class="v2g-step-desc">20 辆 LFP 通勤车队 · 广东 2026 分时价 · 无额外调峰补贴，直观呈现套利与可靠性权衡。</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    "运行：广东默认情景",
-                    width="stretch",
-                    key="preset_gd_default",
-                    on_click=_apply_preset,
-                    args=(
-                        {
-                            "cfg_source": "synthetic",
-                            "cfg_n_vehicles": 20,
-                            "cfg_tariff": "gd_2026",
-                            "cfg_chemistry": "LFP",
-                            "cfg_peak_incentive": 0.0,
-                            "cfg_strategy": "robust",
-                            "cfg_mpc": True,
-                        },
-                    ),
-                )
-            with p2:
-                st.markdown(
-                    """
-                    <div class="v2g-preset-card">
-                        <div class="v2g-card-title">⚡ 调峰容量补偿情景</div>
-                        <div class="v2g-step-desc">20 辆 LFP · 广东电价 · 开启 2.0 元/kW/日 合成调峰结算，观察削峰率与净收益变化。</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    "运行：调峰补偿情景",
-                    width="stretch",
-                    key="preset_gd_peak",
-                    on_click=_apply_preset,
-                    args=(
-                        {
-                            "cfg_source": "synthetic",
-                            "cfg_n_vehicles": 20,
-                            "cfg_tariff": "gd_2026",
-                            "cfg_chemistry": "LFP",
-                            "cfg_peak_incentive": 2.0,
-                            "cfg_strategy": "robust",
-                            "cfg_mpc": True,
-                        },
-                    ),
-                )
-            with p3:
-                st.markdown(
-                    """
-                    <div class="v2g-preset-card">
-                        <div class="v2g-card-title">🔋 NMC 高退化成本对比</div>
-                        <div class="v2g-step-desc">20 辆 NMC 三元电池 · 更高包价与 DoD 敏感度，对比电池健康约束对放电深度的抑制。</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    "运行：NMC 高退化对比",
-                    width="stretch",
-                    key="preset_nmc",
-                    on_click=_apply_preset,
-                    args=(
-                        {
-                            "cfg_source": "synthetic",
-                            "cfg_n_vehicles": 20,
-                            "cfg_tariff": "gd_2026",
-                            "cfg_chemistry": "NMC",
-                            "cfg_peak_incentive": 0.0,
-                            "cfg_strategy": "robust",
-                            "cfg_mpc": True,
-                        },
-                    ),
-                )
-
-            st.markdown("#### 系统闭环工作流")
-            steps_info = [
-                ("STEP 01", "感知与场景构造", "聚合车机上报的离网时间、期望 SOC、参与意愿与双向桩能力，接入合成或真实充电数据。"),
-                ("STEP 02", "退化标定与鲁棒缓冲", "通过参考调度提取循环 DoD 分布标定 λ_thr，并按覆盖率 1-α 估计分位数提前离网缓冲。"),
-                ("STEP 03", "MILP 滚动 MPC 决策", "HiGHS 求解车辆级充放电曲线，施加变压器软约束、充放电互斥与终端可达性包络。"),
-                ("STEP 04", "多目标评估与 Pareto", "执行层限幅结算电费、雨流退化与可避免缺口罚金，并支持 ε-约束扫描收益—健康前沿。"),
+            st.markdown("#### 快速体验：一键运行典型场景")
+            st.caption("选择一个场景，系统会自动填入参数并完成求解；也可在左侧自定义后点击「运行仿真」。")
+            presets = [
+                {
+                    "key": "preset_gd_default",
+                    "tone": "teal",
+                    "badge": "基础对照",
+                    "title": "广东默认情景",
+                    "desc": "按广东分时电价，看车队靠低价时段充电能省多少，同时是否影响用户按时用车。",
+                    "meta": "20 辆 LFP · 广东分时价 · 无调峰补贴",
+                    "button": "▶ 立即运行：广东默认情景",
+                    "overrides": {"cfg_peak_incentive": 0.0, "cfg_chemistry": "LFP"},
+                },
+                {
+                    "key": "preset_gd_peak",
+                    "tone": "amber",
+                    "badge": "电网价值",
+                    "title": "调峰补偿情景",
+                    "desc": "假设电网给削峰补贴，看车队参与后能把高峰负荷压低多少、多赚多少。",
+                    "meta": "20 辆 LFP · 广东分时价 · 2 元/kW/日 调峰补贴",
+                    "button": "▶ 立即运行：调峰补偿情景",
+                    "overrides": {"cfg_peak_incentive": 2.0, "cfg_chemistry": "LFP"},
+                },
+                {
+                    "key": "preset_nmc",
+                    "tone": "blue",
+                    "badge": "电池健康",
+                    "title": "NMC 电池对比",
+                    "desc": "换成更不耐循环的三元电池，看系统如何为保护电池而少放电。",
+                    "meta": "20 辆 NMC · 广东分时价 · 无调峰补贴",
+                    "button": "▶ 立即运行：NMC 对比",
+                    "overrides": {"cfg_peak_incentive": 0.0, "cfg_chemistry": "NMC"},
+                },
             ]
-            cards_html = "".join(
-                f'<div class="v2g-step-card">'
-                f'<span class="v2g-step-num">{num}</span>'
-                f'<div class="v2g-step-title">{title}</div>'
-                f'<div class="v2g-step-desc">{desc}</div>'
-                f"</div>"
-                for num, title, desc in steps_info
-            )
-            st.markdown(
-                f'<div class="v2g-step-grid">{cards_html}</div>',
-                unsafe_allow_html=True,
-            )
+            for col, item in zip(st.columns(3), presets):
+                with col:
+                    st.markdown(
+                        f'<div class="v2g-preset-card v2g-preset-{item["tone"]}">'
+                        f'<div>'
+                        f'<span class="v2g-preset-badge v2g-badge-{item["tone"]}">{item["badge"]}</span>'
+                        f'<div class="v2g-card-title">{item["title"]}</div>'
+                        f'<div class="v2g-step-desc">{item["desc"]}</div>'
+                        f'</div>'
+                        f'<div class="v2g-preset-meta">{item["meta"]}</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.button(
+                        item["button"],
+                        type="primary",
+                        width="stretch",
+                        key=item["key"],
+                        on_click=_apply_preset,
+                        args=(
+                            {
+                                "cfg_source": "synthetic",
+                                "cfg_n_vehicles": 20,
+                                "cfg_tariff": "gd_2026",
+                                "cfg_strategy": "robust",
+                                "cfg_mpc": True,
+                                **item["overrides"],
+                            },
+                        ),
+                    )
+
+            st.markdown('<div class="v2g-section-spacer"></div>', unsafe_allow_html=True)
+            with st.expander("🧭 查看系统四步闭环工作原理（感知 → 标定 → 决策 → 评估）", expanded=False):
+                steps_info = [
+                    ("STEP 01", "感知用车需求", "收集每辆车上报的离网时间、期望电量和是否愿意参与放电。"),
+                    ("STEP 02", "估算电池折旧与风险", "根据典型充放电深度估算电池损耗成本，并为用户提前离网预留缓冲时间。"),
+                    ("STEP 03", "滚动优化充放电", "用 MILP 求解每辆车的充放电功率，并随新信息每小时滚动重算（MPC）。"),
+                    ("STEP 04", "多目标评估", "统一结算电费、电池损耗和缺电罚金，并给出收益与寿命的 Pareto 权衡。"),
+                ]
+                cards_html = "".join(
+                    f'<div class="v2g-step-card">'
+                    f'<span class="v2g-step-num">{num}</span>'
+                    f'<div class="v2g-step-title">{title}</div>'
+                    f'<div class="v2g-step-desc">{desc}</div>'
+                    f"</div>"
+                    for num, title, desc in steps_info
+                )
+                st.markdown(
+                    f'<div class="v2g-step-grid">{cards_html}</div>',
+                    unsafe_allow_html=True,
+                )
 
         with tab_scenario:
             st.subheader("电价与电池参数实时预览")
@@ -1337,6 +1384,7 @@ def main() -> None:
                 """
             )
             _render_battery_profile_section("preview_data")
+            _render_glossary("preview_data")
         return
 
     # ------------------------------------------------------------------
@@ -1379,17 +1427,17 @@ def main() -> None:
                 key="overview_provenance",
             )
         with col2:
-            st.markdown("**退化标定与鲁棒缓冲**")
+            st.markdown("**核心风控与折旧口径**")
             dod_text = f"{calibration.dod_median * 100:.1f}%" if calibration.dod_median is not None else "无有效循环"
             st.markdown(
                 f"""
                 <div class="v2g-card">
-                    <div class="v2g-card-title">DoD 感知退化与离网风险参数</div>
+                    <div class="v2g-card-title">电池折旧与防早走参数</div>
                     <p style="margin:0.25rem 0;font-size:0.88rem;color:#334155;">
-                        • 标定 DoD 中位数：<b>{dod_text}</b><br/>
-                        • 实际吞吐单价 λ_thr：<b>{calibration.lambda_thr:.4f} 元/kWh</b>（参考值 {calibration.reference_lambda_thr:.4f}，比值 <b>{calibration.ratio:.2f}×</b>）<br/>
-                        • 鲁棒离网缓冲：<b>{run_data['buffer_steps']} 步（{run_data['buffer_steps'] * 15} 分钟）</b>，覆盖率 1-α = <b>{run_data['params']['coverage']:.0%}</b><br/>
-                        • 缺口惩罚口径：<b>{run_data['opt_config'].shortfall_penalty:.1f} 元/kWh</b>（仅罚可避免缺口，物理不可行单列）
+                        • 典型充放电深度：<b>{dod_text}</b>（越浅，电池损耗越小）<br/>
+                        • 电池折旧单价：<b>{calibration.lambda_thr:.3f} 元/kWh</b>（约为基准值的 <b>{calibration.ratio:.1f}</b> 倍）<br/>
+                        • 防早走缓冲：提前 <b>{run_data['buffer_steps'] * 15} 分钟</b> 备足电量，保障率 <b>{run_data['params']['coverage']:.0%}</b><br/>
+                        • 缺电罚金：每缺 1 kWh 计 <b>{run_data['opt_config'].shortfall_penalty:.1f} 元</b>（仅罚可避免部分）
                     </p>
                 </div>
                 """,
@@ -1715,6 +1763,7 @@ def main() -> None:
             )
 
         _render_battery_profile_section("data")
+        _render_glossary("data")
 
         st.divider()
         st.markdown("#### 📥 实验数据导出")
