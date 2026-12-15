@@ -81,6 +81,14 @@ def test_all_ui_charts_and_formatters() -> None:
     # 主图、对比图、成本构成图
     fig_disp = dispatch_figure(results["robust"], fleet)
     assert any("变压器上限" in (tr.name or "") for tr in fig_disp.data)
+    # gd_2026 谷时: 00:00-08:00 与 23:00-24:00 两段阴影必须真正出现在图上
+    assert len(fig_disp.layout.shapes) == 2
+    spans = sorted(
+        (pd.Timestamp(s.x0).hour, pd.Timestamp(s.x1).hour, pd.Timestamp(s.x1).day)
+        for s in fig_disp.layout.shapes
+    )
+    assert spans[0][:2] == (0, 8)
+    assert spans[1][0] == 23 and spans[1][1] == 0
 
     fig_cmp = strategy_load_comparison_figure(results, fleet)
     assert len(fig_cmp.data) >= len(results)
@@ -120,6 +128,16 @@ def test_all_ui_charts_and_formatters() -> None:
     assert len(fig_p.data) >= 2
     fig_ps = pareto_schedule_figure(pr.schedules[first_pid], fleet, first_pid)
     assert len(fig_ps.data) >= 4
+    assert len(fig_ps.layout.shapes) == 2
+
+    # 平价电价无谷时，不应绘制任何阴影
+    flat = load_tariff("flat")
+    assert len(tariff_figure(flat).layout.shapes) == 0
+    flat_fleet = generate_synthetic_fleet(n_vehicles=3, n_evse=3, seed=3, tariff=flat)
+    flat_res = run_simulation(
+        flat_fleet, battery, opt, strategy="uncontrolled", mpc_enabled=False
+    )
+    assert len(dispatch_figure(flat_res, flat_fleet).layout.shapes) == 0
     p_table = format_pareto_table(pr)
     assert "解编号" in p_table.columns
     assert "f1 净成本(元)" in p_table.columns

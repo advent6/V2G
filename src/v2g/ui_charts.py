@@ -37,7 +37,7 @@ PALETTE = {
     "grid": "#E2E8F0",
     "text": "#0F172A",
     "muted": "#475569",
-    "valley_fill": "rgba(15, 118, 110, 0.07)",
+    "valley_fill": "rgba(20, 184, 166, 0.13)",
     "soc_band": "rgba(20, 184, 166, 0.08)",
 }
 
@@ -144,6 +144,11 @@ def _true_valley_mask(charge_prices: np.ndarray) -> np.ndarray:
     return arr <= lo + 0.15 * spread
 
 
+def has_valley_periods(charge_prices: np.ndarray) -> bool:
+    """是否存在可着色的谷时区间（平价电价返回 False）。"""
+    return bool(_true_valley_mask(charge_prices).any())
+
+
 def _add_valley_shading(
     fig: go.Figure,
     x: pd.DatetimeIndex,
@@ -163,9 +168,15 @@ def _add_valley_shading(
                 j += 1
             x0 = x[i]
             x1 = x[j - 1] + step_delta
-            fig.add_vrect(
+            # 用 add_shape 而非 add_vrect: make_subplots 下 add_vrect 会因空子图被静默忽略
+            fig.add_shape(
+                type="rect",
                 x0=x0,
                 x1=x1,
+                y0=0,
+                y1=1,
+                xref="x",
+                yref="paper",
                 fillcolor=PALETTE["valley_fill"],
                 line_width=0,
                 layer="below",
@@ -365,7 +376,7 @@ def tariff_figure(tariff: Tariff, start_hour: int = 0) -> go.Figure:
     )
     _apply_base_layout(fig, height=340, top_margin=46)
     fig.update_xaxes(
-        title_text="时刻（浅青背景为谷时区间）",
+        title_text="时刻（浅青背景为谷时区间）" if bool(valley_24.any()) else "时刻（平价无峰谷差）",
         tickformat="%H:%M",
         hoverformat="%H:%M",
     )

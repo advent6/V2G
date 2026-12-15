@@ -61,6 +61,7 @@ from v2g.ui_charts import (
     dispatch_figure,
     format_pareto_table,
     format_suite_summary,
+    has_valley_periods,
     pareto_figure,
     pareto_schedule_figure,
     soc_heatmap,
@@ -258,12 +259,27 @@ def _inject_custom_css() -> None:
             font-size: 0.86rem;
             font-weight: 500;
         }
+        .v2g-step-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.85rem;
+            align-items: stretch;
+        }
+        @media (max-width: 960px) {
+            .v2g-step-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
         .v2g-step-card {
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
             border-radius: 12px;
             padding: 0.95rem 1.05rem;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+            display: flex;
+            flex-direction: column;
             height: 100%;
+            box-sizing: border-box;
         }
         .v2g-step-num {
             display: inline-block;
@@ -629,6 +645,13 @@ def _format_prov_value(key: str, val: Any) -> str:
     return str(val)
 
 
+# 溯源表：左列（项目）固定窄宽，右列占满剩余空间
+PROVENANCE_COLUMN_CONFIG = {
+    "项目": st.column_config.TextColumn("项目", width=70),
+    "取值 / 说明": st.column_config.TextColumn("取值 / 说明", width="large"),
+}
+
+
 def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -> pd.DataFrame:
     prov = fleet.provenance()
     label_map = {
@@ -642,7 +665,7 @@ def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -
         "n_evse": "充电桩数",
         "site_limit_kw": "变压器容量上限",
         "export_limit_kw": "最大反送功率",
-        "day_start_hour": "班次起始时刻 (h)",
+        "day_start_hour": "班次起点",
         "arrival_soc": "到达 SOC 口径",
         "baseload": "基础负荷口径",
         "baseload_share": "基础负荷占比",
@@ -663,7 +686,7 @@ def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -
                 {"项目": "鲁棒离网缓冲", "取值 / 说明": f"{result.metrics.get('buffer_steps')} 步（{int(result.metrics.get('buffer_steps', 0)) * 15} 分钟）"},
                 {"项目": "退化成本 λ_thr", "取值 / 说明": f"{result.metrics.get('lambda_thr', 0):.4f} 元/kWh 吞吐"},
                 {"项目": "调峰容量结算", "取值 / 说明": f"{result.metrics.get('peak_incentive_cny_per_kw_day', 0):.2f} 元/kW/日（合成情景）"},
-                {"项目": "MIP Gap（实际最大）", "取值 / 说明": f"{result.metrics.get('mip_gap_max', 0) * 100:.2f}%"},
+                {"项目": "最大 MIP Gap", "取值 / 说明": f"{result.metrics.get('mip_gap_max', 0) * 100:.2f}%"},
             ]
         )
     return pd.DataFrame(rows)
@@ -1247,25 +1270,24 @@ def main() -> None:
                 )
 
             st.markdown("#### 系统闭环工作流")
-            s1, s2, s3, s4 = st.columns(4)
             steps_info = [
                 ("STEP 01", "感知与场景构造", "聚合车机上报的离网时间、期望 SOC、参与意愿与双向桩能力，接入合成或真实充电数据。"),
                 ("STEP 02", "退化标定与鲁棒缓冲", "通过参考调度提取循环 DoD 分布标定 λ_thr，并按覆盖率 1-α 估计分位数提前离网缓冲。"),
                 ("STEP 03", "MILP 滚动 MPC 决策", "HiGHS 求解车辆级充放电曲线，施加变压器软约束、充放电互斥与终端可达性包络。"),
                 ("STEP 04", "多目标评估与 Pareto", "执行层限幅结算电费、雨流退化与可避免缺口罚金，并支持 ε-约束扫描收益—健康前沿。"),
             ]
-            for col, (num, title, desc) in zip((s1, s2, s3, s4), steps_info):
-                with col:
-                    st.markdown(
-                        f"""
-                        <div class="v2g-step-card">
-                            <span class="v2g-step-num">{num}</span>
-                            <div class="v2g-step-title">{title}</div>
-                            <div class="v2g-step-desc">{desc}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+            cards_html = "".join(
+                f'<div class="v2g-step-card">'
+                f'<span class="v2g-step-num">{num}</span>'
+                f'<div class="v2g-step-title">{title}</div>'
+                f'<div class="v2g-step-desc">{desc}</div>'
+                f"</div>"
+                for num, title, desc in steps_info
+            )
+            st.markdown(
+                f'<div class="v2g-step-grid">{cards_html}</div>',
+                unsafe_allow_html=True,
+            )
 
         with tab_scenario:
             st.subheader("电价与电池参数实时预览")
@@ -1335,9 +1357,14 @@ def main() -> None:
     with tab_overview:
         _render_kpi_cards(primary_result)
         st.markdown("##### 站点功率调度与分时电价全景")
+        valley_note = (
+            "浅青背景为谷时电价区间"
+            if has_valley_periods(primary_result.steps["充电价 元/kWh"].to_numpy(dtype=float))
+            else "当前电价无峰谷差"
+        )
         st.caption(
             f"当前主策略：{primary_result.label} ｜ 数据源：{source_label} ｜ "
-            f"变压器上限：{fleet.site_limit_kw:.0f} kW ｜ 浅青背景为谷时电价区间"
+            f"变压器上限：{fleet.site_limit_kw:.0f} kW ｜ {valley_note}"
         )
         st.plotly_chart(dispatch_figure(primary_result, fleet), width="stretch", key="overview_dispatch")
 
@@ -1348,6 +1375,7 @@ def main() -> None:
                 _provenance_table(fleet, primary_result),
                 width="stretch",
                 hide_index=True,
+                column_config=PROVENANCE_COLUMN_CONFIG,
                 key="overview_provenance",
             )
         with col2:
@@ -1651,7 +1679,13 @@ def main() -> None:
     # Tab 6: 数据与假设
     with tab_data:
         st.subheader("数据溯源、建模边界与结果导出")
-        st.dataframe(_provenance_table(fleet, primary_result), width="stretch", hide_index=True, key="data_provenance_table")
+        st.dataframe(
+            _provenance_table(fleet, primary_result),
+            width="stretch",
+            hide_index=True,
+            column_config=PROVENANCE_COLUMN_CONFIG,
+            key="data_provenance_table",
+        )
 
         c_truth, c_limits = st.columns(2)
         with c_truth:
