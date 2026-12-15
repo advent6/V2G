@@ -923,7 +923,7 @@ def format_suite_summary(results: dict[str, SimulationResult]) -> pd.DataFrame:
             {
                 "策略": r["strategy_label"],
                 "净成本(元)": round(float(r["ev_net_cost_with_peak_cny"]), 1),
-                "较V1G(元)": round(v1g_delta, 1),
+                "较V1G节省(元)": round(v1g_delta, 1),
                 "退化(元)": round(float(r["degradation_cost_cny"]), 1),
                 "缺口罚金(元)": round(float(r["shortfall_penalty_cny"]), 1),
                 "调峰结算(元)": round(float(r["peak_incentive_revenue_cny"]), 1),

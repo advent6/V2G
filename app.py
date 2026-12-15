@@ -466,7 +466,8 @@ def _init_session_defaults() -> None:
         "cfg_strategy": APP_CONFIG.simulation.default_strategy,
         "cfg_mpc": APP_CONFIG.simulation.mpc_enabled,
         "cfg_lambda_mode": APP_CONFIG.battery.lambda_mode,
-        "cfg_lambda_custom": 0.15,
+        "v2g_lambda_custom_saved": 0.15,
+        "cfg_lambda_custom": float(st.session_state.get("v2g_lambda_custom_saved", 0.15)),
         "cfg_shortfall_penalty": float(APP_CONFIG.optimization.shortfall_penalty),
         "cfg_include_oracle": False,
         "cfg_seed": 42,
@@ -630,11 +631,11 @@ def _render_kpi_cards(result: SimulationResult) -> None:
         help="EV 净电费 + 电池退化 + 可避免缺口罚金 + 越限罚金 - 调峰容量结算",
     )
     row1[1].metric(
-        "相对 V1G 总增量",
+        "较 V1G 净节省",
         f"{v1g_delta:+.1f} 元/日",
-        delta="优于 V1G" if v1g_delta > 0.05 else ("持平 V1G" if abs(v1g_delta) <= 0.05 else "高于 V1G"),
+        delta="比单向充电更省" if v1g_delta > 0.05 else ("与单向充电持平" if abs(v1g_delta) <= 0.05 else "比单向充电更贵"),
         delta_color="normal" if v1g_delta >= -0.05 else "inverse",
-        help="正值表示相对谷时 V1G 节省了综合成本（含退化、缺口与调峰）",
+        help="V1G 总净成本 − 当前策略总净成本（含电费、退化、缺口与调峰）；正值表示比谷时单向充电更省钱，负值表示更贵",
     )
     row1[2].metric(
         "峰值削减率",
@@ -717,6 +718,14 @@ PROVENANCE_COLUMN_CONFIG = {
     "取值 / 说明": st.column_config.TextColumn("取值 / 说明", width="large"),
 }
 
+SUMMARY_COLUMN_CONFIG = {
+    "较V1G节省(元)": st.column_config.NumberColumn(
+        "较V1G节省(元)",
+        format="%+.1f",
+        help="V1G 总净成本 − 当前策略总净成本（含电费、退化、缺口与调峰）；正值表示比谷时单向充电更省钱，负值表示更贵",
+    ),
+}
+
 
 def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -> pd.DataFrame:
     prov = fleet.provenance()
@@ -750,12 +759,59 @@ def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -
             [
                 {"项目": "当前展示策略", "取值 / 说明": result.label},
                 {"项目": "鲁棒离网缓冲", "取值 / 说明": f"{result.metrics.get('buffer_steps')} 步（{int(result.metrics.get('buffer_steps', 0)) * 15} 分钟）"},
-                {"项目": "退化成本 λ_thr", "取值 / 说明": f"{result.metrics.get('lambda_thr', 0):.4f} 元/kWh 吞吐"},
+                {"项目": "退化成本 λ_thr", "取值 / 说明": f"{result.metrics.get('lambda_thr', 0):.3f} 元/kWh 吞吐"},
                 {"项目": "调峰容量结算", "取值 / 说明": f"{result.metrics.get('peak_incentive_cny_per_kw_day', 0):.2f} 元/kW/日（合成情景）"},
                 {"项目": "最大 MIP Gap", "取值 / 说明": f"{result.metrics.get('mip_gap_max', 0) * 100:.2f}%"},
             ]
         )
     return pd.DataFrame(rows)
+
+
+def _matching_dod_lambda_thr(
+    *,
+    chemistry: str,
+    source: str,
+    tariff_name: str,
+    n_vehicles: int,
+    coverage: float,
+    participation: float,
+    bidirectional: float,
+    seed: int,
+    elaad_date: str | None,
+    acn_date: str | None,
+    beijing_date: str | None,
+    beijing_station: str | None,
+    beijing_ac_only: bool,
+) -> float | None:
+    """若当前车队配置与最近一次仿真一致，则返回按其 DoD 中位数标定的吞吐单价。"""
+    run_data = st.session_state.get("v2g_run")
+    if not run_data:
+        return None
+    cal: LambdaCalibration | None = run_data.get("calibration")
+    p: dict[str, Any] = run_data.get("params") or {}
+    if cal is None or cal.dod_median is None:
+        return None
+    checks = (
+        ("source", source),
+        ("tariff", tariff_name),
+        ("n_vehicles", int(n_vehicles)),
+        ("coverage", float(coverage)),
+        ("participation", float(participation)),
+        ("bidirectional", float(bidirectional)),
+        ("chemistry", chemistry),
+        ("seed", int(seed)),
+        ("elaad_date", elaad_date),
+        ("acn_date", acn_date),
+        ("beijing_date", beijing_date),
+        ("beijing_station", beijing_station),
+        ("beijing_ac_only", bool(beijing_ac_only)),
+    )
+    if any(p.get(k) != v for k, v in checks):
+        return None
+    bat = APP_CONFIG.battery.with_chemistry(chemistry).model_copy(
+        update={"lambda_mode": "dod_aware"}
+    )
+    return float(bat.lambda_thr(cal.dod_median))
 
 
 def _params_comparable(params: dict[str, Any]) -> dict[str, Any]:
@@ -1152,14 +1208,73 @@ def sidebar() -> dict[str, Any]:
                 key="cfg_lambda_mode",
                 format_func=lambda x: LAMBDA_MODE_LABELS[x],
             )
-            lambda_custom = st.number_input(
-                "自定义吞吐单价 (元/kWh)",
-                min_value=0.0,
-                max_value=2.0,
-                step=0.01,
-                key="cfg_lambda_custom",
-                disabled=(lambda_mode != "custom"),
-            )
+            prev_lambda_mode = st.session_state.get("_v2g_prev_lambda_mode", lambda_mode)
+            st.session_state["_v2g_prev_lambda_mode"] = lambda_mode
+            ref_thr = APP_CONFIG.battery.with_chemistry(chemistry).lambda_thr_ref()
+            if lambda_mode == "custom":
+                if prev_lambda_mode != "custom" or "cfg_lambda_custom" not in st.session_state:
+                    st.session_state["cfg_lambda_custom"] = float(
+                        st.session_state.get("v2g_lambda_custom_saved", 0.15)
+                    )
+                lambda_custom = st.number_input(
+                    "自定义吞吐单价 (元/kWh)",
+                    min_value=0.0,
+                    max_value=2.0,
+                    step=0.001,
+                    format="%.3f",
+                    key="cfg_lambda_custom",
+                )
+                st.session_state["v2g_lambda_custom_saved"] = float(lambda_custom)
+            else:
+                lambda_custom = float(st.session_state.get("v2g_lambda_custom_saved", 0.15))
+                if lambda_mode == "reference":
+                    st.number_input(
+                        "当前吞吐单价 (元/kWh)",
+                        min_value=0.0,
+                        max_value=5.0,
+                        value=round(ref_thr, 3),
+                        step=0.001,
+                        format="%.3f",
+                        disabled=True,
+                        key=f"cfg_lambda_disp_ref_{chemistry}",
+                        help="按参考 80% DoD 循环寿命公式计算的固定吞吐单价",
+                    )
+                else:
+                    dod_thr = _matching_dod_lambda_thr(
+                        chemistry=chemistry,
+                        source=source,
+                        tariff_name=tariff_name,
+                        n_vehicles=int(n_vehicles),
+                        coverage=float(coverage),
+                        participation=float(participation),
+                        bidirectional=float(bidirectional),
+                        seed=int(st.session_state.get("cfg_seed", 42)),
+                        elaad_date=elaad_date,
+                        acn_date=acn_date,
+                        beijing_date=beijing_date,
+                        beijing_station=beijing_station,
+                        beijing_ac_only=beijing_ac_only,
+                    )
+                    if dod_thr is not None:
+                        st.number_input(
+                            "当前吞吐单价 (元/kWh)",
+                            min_value=0.0,
+                            max_value=5.0,
+                            value=round(dod_thr, 3),
+                            step=0.001,
+                            format="%.3f",
+                            disabled=True,
+                            key=f"cfg_lambda_disp_dod_{dod_thr:.3f}",
+                            help="按本轮实际循环 DoD 中位数自动标定的吞吐单价；修改车队或化学体系后重新运行仿真更新",
+                        )
+                    else:
+                        st.text_input(
+                            "当前吞吐单价 (元/kWh)",
+                            value=f"运行后自动标定（参考值 {ref_thr:.3f}）",
+                            disabled=True,
+                            key=f"cfg_lambda_disp_dod_pending_{chemistry}",
+                            help="DoD 感知口径需先运行参考调度提取典型充放电深度，点击「🚀 运行仿真」后自动更新",
+                        )
             shortfall_penalty = st.slider(
                 "可避免缺口罚金 (元/kWh)",
                 0.0,
@@ -1352,7 +1467,7 @@ def main() -> None:
             mc[1].metric("最高充电价 (元/kWh)", f"{sp['charge_max']:.3f}")
             mc[2].metric("充电峰谷差 (元/kWh)", f"{sp['max_charge_spread']:.3f}")
             mc[3].metric("最大套利差 (元/kWh)", f"{sp['max_arbitrage_spread']:.3f}")
-            mc[4].metric("参考吞吐成本 (元/kWh)", f"{preview_battery.lambda_thr_ref():.4f}")
+            mc[4].metric("参考吞吐成本 (元/kWh)", f"{preview_battery.lambda_thr_ref():.3f}")
             st.plotly_chart(tariff_figure(preview_tariff, start_hour=0), width="stretch", key="preview_price_chart")
             c_left, c_right = st.columns(2)
             with c_left:
@@ -1451,9 +1566,15 @@ def main() -> None:
             # 简明策略核心对比快览
             st.markdown("**本轮策略速览**")
             quick_df = format_suite_summary(results)[
-                ["策略", "净成本(元)", "较V1G(元)", "削峰(%)", "达标率(%)"]
+                ["策略", "净成本(元)", "较V1G节省(元)", "削峰(%)", "达标率(%)"]
             ]
-            st.dataframe(quick_df, width="stretch", hide_index=True, key="overview_quick_compare")
+            st.dataframe(
+                quick_df,
+                width="stretch",
+                hide_index=True,
+                column_config=SUMMARY_COLUMN_CONFIG,
+                key="overview_quick_compare",
+            )
 
     # Tab 2: 场景与电价
     with tab_scenario:
@@ -1512,6 +1633,7 @@ def main() -> None:
             format_suite_summary(results),
             width="stretch",
             hide_index=True,
+            column_config=SUMMARY_COLUMN_CONFIG,
             key="dispatch_summary_table",
         )
 

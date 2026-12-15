@@ -122,9 +122,9 @@ class BatteryConfig(BaseModel):
             {"参数": "残值比例", "取值": f"{self.residual:.2f}", "单位": "-"},
             {"参数": "充/放电效率", "取值": f"{self.eta_ch:.2f}/{self.eta_dis:.2f}", "单位": "-"},
             {"参数": "SOC 范围", "取值": f"{self.soc_min:.2f}-{self.soc_max:.2f}", "单位": "-"},
-            {"参数": "参考放电成本", "取值": f"{self.lambda_dis_ref():.4f}", "单位": "元/kWh 放电"},
-            {"参数": "参考吞吐成本", "取值": f"{self.lambda_thr_ref():.4f}", "单位": "元/kWh 吞吐"},
-            {"参数": "自定义吞吐成本", "取值": f"{self.lambda_custom:.4f}", "单位": "元/kWh 吞吐"},
+            {"参数": "参考放电成本", "取值": f"{self.lambda_dis_ref():.3f}", "单位": "元/kWh 放电"},
+            {"参数": "参考吞吐成本", "取值": f"{self.lambda_thr_ref():.3f}", "单位": "元/kWh 吞吐"},
+            {"参数": "自定义吞吐成本", "取值": f"{self.lambda_custom:.3f}", "单位": "元/kWh 吞吐"},
         ]
 
 
