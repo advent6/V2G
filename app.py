@@ -233,19 +233,27 @@ def _inject_custom_css() -> None:
             box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
             margin-bottom: 0.75rem;
         }
+        .v2g-preset-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 1rem;
+            align-items: stretch;
+            margin-bottom: 0.55rem;
+        }
         .v2g-preset-card {
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
             border-top: 4px solid #0F766E;
             border-radius: 12px;
             padding: 1rem 1.15rem;
-            min-height: 156px;
+            min-height: 164px;
+            height: 100%;
+            width: 100%;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
             box-sizing: border-box;
             box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
-            margin-bottom: 0.6rem;
             transition: transform 0.15s ease, box-shadow 0.15s ease;
         }
         .v2g-preset-card:hover {
@@ -1384,7 +1392,7 @@ def main() -> None:
                     "badge": "电网价值",
                     "title": "调峰补偿情景",
                     "desc": "假设电网给削峰补贴，看车队参与后能把高峰负荷压低多少、多赚多少。",
-                    "meta": "20 辆 LFP · 广东分时价 · 2 元/kW/日 调峰补贴",
+                    "meta": "20 辆 LFP · 广东分时价 · 调峰 2 元/kW/日",
                     "button": "▶ 立即运行：调峰补偿情景",
                     "overrides": {"cfg_peak_incentive": 2.0, "cfg_chemistry": "LFP"},
                 },
@@ -1399,19 +1407,23 @@ def main() -> None:
                     "overrides": {"cfg_peak_incentive": 0.0, "cfg_chemistry": "NMC"},
                 },
             ]
+            preset_cards_html = "".join(
+                f'<div class="v2g-preset-card v2g-preset-{item["tone"]}">'
+                f'<div>'
+                f'<span class="v2g-preset-badge v2g-badge-{item["tone"]}">{item["badge"]}</span>'
+                f'<div class="v2g-card-title">{item["title"]}</div>'
+                f'<div class="v2g-step-desc">{item["desc"]}</div>'
+                f'</div>'
+                f'<div class="v2g-preset-meta">{item["meta"]}</div>'
+                f'</div>'
+                for item in presets
+            )
+            st.markdown(
+                f'<div class="v2g-preset-grid">{preset_cards_html}</div>',
+                unsafe_allow_html=True,
+            )
             for col, item in zip(st.columns(3), presets):
                 with col:
-                    st.markdown(
-                        f'<div class="v2g-preset-card v2g-preset-{item["tone"]}">'
-                        f'<div>'
-                        f'<span class="v2g-preset-badge v2g-badge-{item["tone"]}">{item["badge"]}</span>'
-                        f'<div class="v2g-card-title">{item["title"]}</div>'
-                        f'<div class="v2g-step-desc">{item["desc"]}</div>'
-                        f'</div>'
-                        f'<div class="v2g-preset-meta">{item["meta"]}</div>'
-                        f'</div>',
-                        unsafe_allow_html=True,
-                    )
                     st.button(
                         item["button"],
                         type="primary",
