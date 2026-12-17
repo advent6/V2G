@@ -10,6 +10,7 @@ ElaadNL 不提供用户申报离网时间与期望 SOC. 本模块用实际离网
 
 from __future__ import annotations
 
+import os
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,11 @@ import pandas as pd
 import requests
 
 from .config import REPO_ROOT, BatteryConfig
+from .data_paths import (
+    get_writable_data_dir,
+    is_lfs_pointer,
+    resolve_elaad_file,
+)
 from .fleet import FleetDay, Vehicle, default_baseload, enforce_evse_capacity
 from .tariff import Tariff
 
@@ -34,16 +40,51 @@ class ElaadDataError(RuntimeError):
     pass
 
 
-def download_elaad(dest_dir: str | Path | None = None, timeout: float = 120.0) -> Path:
-    """下载并解压 ElaadNL CSV, 返回 CSV 路径."""
-    directory = Path(dest_dir) if dest_dir is not None else DEFAULT_DIR
-    directory.mkdir(parents=True, exist_ok=True)
-    existing = sorted(directory.glob("*.csv"))
+def find_elaad_csv(base_dir: str | Path | None = None) -> Path | None:
+    """按多路径规则查找 ElaadNL CSV."""
+    return resolve_elaad_file(base_dir)
+
+
+def _default_download_dir() -> Path:
+    env_elaad = os.environ.get("V2G_ELAAD_DIR", "").strip()
+    if env_elaad and not Path(env_elaad).is_file():
+        return Path(env_elaad)
+    env_data = os.environ.get("V2G_DATA_DIR", "").strip()
+    if env_data:
+        return Path(env_data) / "elaad"
+    try:
+        DEFAULT_DIR.mkdir(parents=True, exist_ok=True)
+        if os.access(DEFAULT_DIR, os.W_OK):
+            return DEFAULT_DIR
+    except OSError:
+        pass
+    return get_writable_data_dir() / "elaad"
+
+
+def download_elaad(dest_dir: str | Path | None = None, timeout: float = 30.0) -> Path:
+    """下载并解压 ElaadNL CSV, 返回 CSV 路径 (自动跳过/覆盖 LFS 指针)."""
+    directory = Path(dest_dir) if dest_dir is not None else _default_download_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        if dest_dir is not None:
+            raise
+        directory = get_writable_data_dir() / "elaad"
+        directory.mkdir(parents=True, exist_ok=True)
+    if dest_dir is None and not os.access(directory, os.W_OK):
+        directory = get_writable_data_dir() / "elaad"
+        directory.mkdir(parents=True, exist_ok=True)
+    existing = [
+        p
+        for p in sorted(directory.glob("*.csv"))
+        if not is_lfs_pointer(p) and p.stat().st_size > 0
+    ]
     if existing:
         return existing[0]
     zip_path = directory / "elaad_sessions.zip"
     try:
-        with requests.get(ELAAD_URL, stream=True, timeout=timeout) as resp:
+        req_timeout = (min(5.0, timeout), timeout)
+        with requests.get(ELAAD_URL, stream=True, timeout=req_timeout) as resp:
             if resp.status_code >= 400:
                 raise ElaadDataError(f"下载失败: HTTP {resp.status_code}")
             with zip_path.open("wb") as f:
@@ -59,8 +100,10 @@ def download_elaad(dest_dir: str | Path | None = None, timeout: float = 120.0) -
                 raise ElaadDataError("zip 中没有 CSV 文件")
             member = csv_members[0]
             target = directory / Path(member.filename).name
-            with zf.open(member) as src, target.open("wb") as dst:
+            tmp = target.with_suffix(".csv.tmp")
+            with zf.open(member) as src, tmp.open("wb") as dst:
                 dst.write(src.read())
+            tmp.replace(target)
     except zipfile.BadZipFile as exc:
         raise ElaadDataError(f"下载文件不是有效 zip: {exc}") from exc
     return target
@@ -71,6 +114,8 @@ def load_elaad_sessions(path: str | Path) -> pd.DataFrame:
     path = Path(path)
     if not path.exists():
         raise ElaadDataError(f"未找到 ElaadNL 文件: {path}; 请先运行 fetch-elaad")
+    if is_lfs_pointer(path):
+        raise ElaadDataError(f"检测到 Git LFS 指针文件而非实体 CSV 数据: {path}")
     # 官方文件为分号分隔且带 UTF-8 BOM; 兼容逗号分隔的小样本/测试文件.
     try:
         df = pd.read_csv(path, sep=";", encoding="utf-8-sig")

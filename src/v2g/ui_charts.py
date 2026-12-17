@@ -23,31 +23,32 @@ from .tariff import Tariff
 # 使用中性参考日，配合 tickformat/hoverformat 仅展示 HH:MM，避免界面露出硬编码日期
 _TIME_BASE = datetime(2000, 1, 1)
 
-# 能源科技风统一色板
+# 精密电网仪器色板（中性墨灰阶 + 单一深青主色 + 信号红告警/放电）
 PALETTE = {
-    "primary": "#0F766E",
-    "primary_light": "#14B8A6",
-    "charge": "#2563EB",
-    "discharge": "#E11D48",
-    "amber": "#D97706",
-    "violet": "#7C3AED",
-    "slate": "#64748B",
-    "slate_light": "#94A3B8",
-    "limit": "#DC2626",
-    "grid": "#E2E8F0",
-    "text": "#0F172A",
-    "muted": "#475569",
-    "valley_fill": "rgba(20, 184, 166, 0.13)",
-    "soc_band": "rgba(20, 184, 166, 0.08)",
+    "primary": "#0B5D56",
+    "primary_light": "#2C7A73",
+    "charge": "rgba(11, 93, 86, 0.30)",
+    "charge_solid": "#374151",
+    "discharge": "#C81E1E",
+    "amber": "#6B7280",
+    "violet": "#4B5563",
+    "slate": "#52606D",
+    "slate_light": "#9CA3AF",
+    "limit": "#C81E1E",
+    "grid": "#E6EAED",
+    "text": "#111827",
+    "muted": "#52606D",
+    "valley_fill": "rgba(11, 93, 86, 0.08)",
+    "soc_band": "rgba(11, 93, 86, 0.06)",
 }
 
 STRATEGY_COLORS: dict[str, str] = {
-    "uncontrolled": "#94A3B8",
-    "v1g": "#2563EB",
-    "deterministic": "#F97316",
-    "no_degradation": "#E11D48",
-    "robust": "#0F766E",
-    "oracle": "#7C3AED",
+    "uncontrolled": "#9CA3AF",
+    "v1g": "#4B5563",
+    "deterministic": "#111827",
+    "no_degradation": "#C81E1E",
+    "robust": "#0B5D56",
+    "oracle": "#6B7280",
 }
 
 STRATEGY_DASH: dict[str, str] = {
@@ -241,32 +242,53 @@ def _add_time_marker(
         )
 
 
+def _price_axis_config(prices: np.ndarray) -> dict[str, Any]:
+    """生成规整的两位小数电价刻度（避免 1.079 / 0.853 等自动小数）。"""
+    hi = float(np.nanmax(prices)) if prices.size else 1.2
+    step = 0.2 if hi <= 0.8 else (0.4 if hi <= 1.6 else 0.5)
+    top = max(step * 2, float(np.ceil((hi * 1.12) / step) * step))
+    return dict(range=[0, top], dtick=step, tickformat=".2f")
+
+
 def dispatch_figure(
     result: SimulationResult,
     fleet: FleetDay | None = None,
 ) -> go.Figure:
-    """站点功率调度主图：净负荷、基础负荷、EV 充放电、变压器上限与分时电价。"""
+    """站点功率调度主图：上下共享时间轴双轨（上轨功率与红线，下轨分时电价），严格收束单主信号色。"""
     df = result.steps
     start_hour = int(result.metadata.get("day_start_hour", 0))
     dt_h = float(fleet.dt_h) if fleet is not None else 0.25
     x = time_index(len(df), dt_h=dt_h, start_hour=start_hour)
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
 
-    if "充电价 元/kWh" in df.columns:
-        _add_valley_shading(
-            fig, x, _true_valley_mask(df["充电价 元/kWh"].to_numpy(dtype=float)), dt_h=dt_h
-        )
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.06,
+        row_heights=[0.74, 0.26],
+    )
 
+    charge_arr = (
+        df["充电价 元/kWh"].to_numpy(dtype=float)
+        if "充电价 元/kWh" in df.columns
+        else np.zeros(len(df))
+    )
+    has_valley = has_valley_periods(charge_arr)
+    if has_valley:
+        _add_valley_shading(fig, x, _true_valley_mask(charge_arr), dt_h=dt_h)
+
+    # 上轨：功率与变压器红线
     fig.add_trace(
         go.Bar(
             x=x,
             y=df["EV 充电 kW"],
             name="EV 充电",
             marker_color=PALETTE["charge"],
-            opacity=0.58,
+            marker_line_width=0,
             hovertemplate="EV 充电：%{y:.1f} kW<extra></extra>",
         ),
-        secondary_y=False,
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Bar(
@@ -274,30 +296,34 @@ def dispatch_figure(
             y=-df["EV 放电 kW"],
             name="EV 放电",
             marker_color=PALETTE["discharge"],
-            opacity=0.62,
+            opacity=0.80,
+            marker_line_width=0,
             hovertemplate="EV 放电：%{y:.1f} kW<extra></extra>",
         ),
-        secondary_y=False,
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
             x=x,
             y=df["基础负荷 kW"],
             name="基础负荷",
-            line=dict(color=PALETTE["slate_light"], width=1.6, dash="dot"),
+            line=dict(color=PALETTE["slate_light"], width=1.3, dash="dot"),
             hovertemplate="基础负荷：%{y:.1f} kW<extra></extra>",
         ),
-        secondary_y=False,
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
             x=x,
             y=df["站点净负荷 kW"],
             name="站点净负荷",
-            line=dict(color=PALETTE["primary"], width=2.8),
+            line=dict(color=PALETTE["primary"], width=2.4),
             hovertemplate="站点净负荷：%{y:.1f} kW<extra></extra>",
         ),
-        secondary_y=False,
+        row=1,
+        col=1,
     )
 
     if fleet is not None and fleet.site_limit_kw > 0:
@@ -307,38 +333,68 @@ def dispatch_figure(
                 y=[fleet.site_limit_kw, fleet.site_limit_kw],
                 name=f"变压器上限 ({fleet.site_limit_kw:.0f} kW)",
                 mode="lines",
-                line=dict(color=PALETTE["limit"], width=1.8, dash="dash"),
+                line=dict(color=PALETTE["limit"], width=1.6, dash="dash"),
                 hovertemplate="变压器上限：%{y:.1f} kW<extra></extra>",
             ),
-            secondary_y=False,
+            row=1,
+            col=1,
         )
 
+    # 下轨：分时电价（中性墨灰阶，不穿刺主功率曲线）
     fig.add_trace(
         go.Scatter(
             x=x,
             y=df["充电价 元/kWh"],
             name="充电价",
-            line=dict(color=PALETTE["amber"], width=1.6, dash="dot", shape="hv"),
-            hovertemplate="充电价：%{y:.3f} 元/kWh<extra></extra>",
+            line=dict(color=PALETTE["text"], width=1.7, shape="hv"),
+            hovertemplate="充电价：%{y:.2f} 元/kWh<extra></extra>",
         ),
-        secondary_y=True,
+        row=2,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
             x=x,
             y=df["放电价 元/kWh"],
             name="放电价",
-            line=dict(color=PALETTE["violet"], width=1.6, dash="dot", shape="hv"),
-            hovertemplate="放电价：%{y:.3f} 元/kWh<extra></extra>",
+            line=dict(color=PALETTE["slate_light"], width=1.4, dash="dash", shape="hv"),
+            hovertemplate="放电价：%{y:.2f} 元/kWh<extra></extra>",
         ),
-        secondary_y=True,
+        row=2,
+        col=1,
     )
 
-    _apply_base_layout(fig, height=470, top_margin=52)
-    fig.update_layout(barmode="relative")
+    if has_valley:
+        fig.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker=dict(size=10, symbol="square", color="rgba(11, 93, 86, 0.22)"),
+                name="谷时底色",
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
+
+    _apply_base_layout(fig, height=440, top_margin=44)
+    fig.update_layout(barmode="relative", plot_bgcolor="#FFFFFF")
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%H:%M")
-    fig.update_yaxes(title_text="功率 (kW)", secondary_y=False)
-    fig.update_yaxes(title_text="电价 (元/kWh)", secondary_y=True, showgrid=False)
+    fig.update_yaxes(
+        title_text="功率 (kW)",
+        zeroline=True,
+        zerolinecolor="#111827",
+        zerolinewidth=1.1,
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text="电价<br>(元/kWh)",
+        row=2,
+        col=1,
+        **_price_axis_config(charge_arr),
+    )
     return fig
 
 
@@ -357,10 +413,10 @@ def tariff_figure(tariff: Tariff, start_hour: int = 0) -> go.Figure:
             x=x,
             y=charge,
             name="充电价",
-            line=dict(color=PALETTE["charge"], width=2.6, shape="hv"),
+            line=dict(color=PALETTE["text"], width=2.2, shape="hv"),
             fill="tozeroy",
-            fillcolor="rgba(37, 99, 235, 0.08)",
-            hovertemplate="充电价：%{y:.4f} 元/kWh<extra></extra>",
+            fillcolor="rgba(17, 24, 39, 0.05)",
+            hovertemplate="充电价：%{y:.3f} 元/kWh<extra></extra>",
         )
     )
     fig.add_trace(
@@ -368,19 +424,21 @@ def tariff_figure(tariff: Tariff, start_hour: int = 0) -> go.Figure:
             x=x,
             y=feedin,
             name="V2G 放电价",
-            line=dict(color=PALETTE["discharge"], width=2.4, shape="hv"),
-            fill="tozeroy",
-            fillcolor="rgba(225, 29, 72, 0.07)",
-            hovertemplate="放电价：%{y:.4f} 元/kWh<extra></extra>",
+            line=dict(color=PALETTE["primary"], width=2.0, dash="dash", shape="hv"),
+            hovertemplate="放电价：%{y:.3f} 元/kWh<extra></extra>",
         )
     )
-    _apply_base_layout(fig, height=340, top_margin=46)
+    _apply_base_layout(fig, height=320, top_margin=42)
+    fig.update_layout(plot_bgcolor="#FFFFFF")
     fig.update_xaxes(
-        title_text="时刻（浅青背景为谷时区间）" if bool(valley_24.any()) else "时刻（平价无峰谷差）",
+        title_text="时刻（浅青底色为谷时区间）" if bool(valley_24.any()) else "时刻（平价无峰谷差）",
         tickformat="%H:%M",
         hoverformat="%H:%M",
     )
-    fig.update_yaxes(title_text="电价 (元/kWh)", rangemode="tozero")
+    fig.update_yaxes(
+        title_text="电价 (元/kWh)",
+        **_price_axis_config(np.asarray(tariff.charge_price_24, dtype=float)),
+    )
     return fig
 
 
@@ -448,7 +506,7 @@ def cost_breakdown_figure(results: dict[str, SimulationResult]) -> go.Figure:
             x=labels,
             y=energy,
             name="EV 净电费",
-            marker_color=PALETTE["charge"],
+            marker_color=PALETTE["charge_solid"],
             hovertemplate="EV 净电费：%{y:.1f} 元<extra></extra>",
         )
     )
@@ -457,7 +515,7 @@ def cost_breakdown_figure(results: dict[str, SimulationResult]) -> go.Figure:
             x=labels,
             y=deg,
             name="电池退化成本",
-            marker_color=PALETTE["amber"],
+            marker_color=PALETTE["slate_light"],
             hovertemplate="电池退化：%{y:.1f} 元<extra></extra>",
         )
     )
@@ -838,24 +896,35 @@ def pareto_schedule_figure(
     charge_p = fleet.tariff.charge_96[schedule.t0 : schedule.t0 + steps]
     feedin_p = fleet.tariff.feedin_96[schedule.t0 : schedule.t0 + steps]
 
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    _add_valley_shading(fig, x, _true_valley_mask(charge_p), dt_h=fleet.dt_h)
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.06,
+        row_heights=[0.74, 0.26],
+    )
+    if has_valley_periods(charge_p):
+        _add_valley_shading(fig, x, _true_valley_mask(charge_p), dt_h=fleet.dt_h)
 
     fig.add_trace(
-        go.Bar(x=x, y=ev_ch, name="计划充电", marker_color=PALETTE["charge"], opacity=0.58),
-        secondary_y=False,
+        go.Bar(x=x, y=ev_ch, name="计划充电", marker_color=PALETTE["charge"], marker_line_width=0),
+        row=1,
+        col=1,
     )
     fig.add_trace(
-        go.Bar(x=x, y=-ev_dis, name="计划放电", marker_color=PALETTE["discharge"], opacity=0.62),
-        secondary_y=False,
+        go.Bar(x=x, y=-ev_dis, name="计划放电", marker_color=PALETTE["discharge"], opacity=0.80, marker_line_width=0),
+        row=1,
+        col=1,
     )
     fig.add_trace(
-        go.Scatter(x=x, y=baseload, name="基础负荷", line=dict(color=PALETTE["slate_light"], width=1.5, dash="dot")),
-        secondary_y=False,
+        go.Scatter(x=x, y=baseload, name="基础负荷", line=dict(color=PALETTE["slate_light"], width=1.3, dash="dot")),
+        row=1,
+        col=1,
     )
     fig.add_trace(
-        go.Scatter(x=x, y=net, name=f"解 #{point_id} 计划净负荷", line=dict(color=PALETTE["primary"], width=2.6)),
-        secondary_y=False,
+        go.Scatter(x=x, y=net, name=f"解 #{point_id} 净负荷", line=dict(color=PALETTE["primary"], width=2.4)),
+        row=1,
+        col=1,
     )
     if fleet.site_limit_kw > 0:
         fig.add_trace(
@@ -866,21 +935,24 @@ def pareto_schedule_figure(
                 mode="lines",
                 line=dict(color=PALETTE["limit"], width=1.6, dash="dash"),
             ),
-            secondary_y=False,
+            row=1,
+            col=1,
         )
     fig.add_trace(
-        go.Scatter(x=x, y=charge_p, name="充电价", line=dict(color=PALETTE["amber"], width=1.4, dash="dot", shape="hv")),
-        secondary_y=True,
+        go.Scatter(x=x, y=charge_p, name="充电价", line=dict(color=PALETTE["text"], width=1.6, shape="hv")),
+        row=2,
+        col=1,
     )
     fig.add_trace(
-        go.Scatter(x=x, y=feedin_p, name="放电价", line=dict(color=PALETTE["violet"], width=1.4, dash="dot", shape="hv")),
-        secondary_y=True,
+        go.Scatter(x=x, y=feedin_p, name="放电价", line=dict(color=PALETTE["slate_light"], width=1.3, dash="dash", shape="hv")),
+        row=2,
+        col=1,
     )
-    _apply_base_layout(fig, height=380, top_margin=48)
-    fig.update_layout(barmode="relative")
+    _apply_base_layout(fig, height=400, top_margin=42)
+    fig.update_layout(barmode="relative", plot_bgcolor="#FFFFFF")
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%H:%M")
-    fig.update_yaxes(title_text="功率 (kW)", secondary_y=False)
-    fig.update_yaxes(title_text="电价 (元/kWh)", secondary_y=True, showgrid=False)
+    fig.update_yaxes(title_text="功率 (kW)", row=1, col=1)
+    fig.update_yaxes(title_text="电价<br>(元/kWh)", row=2, col=1, **_price_axis_config(charge_p))
     return fig
 
 
@@ -951,7 +1023,7 @@ def format_pareto_table(pr: ParetoResult) -> pd.DataFrame:
     rows = []
     for _, r in pr.points.iterrows():
         pid = int(r["point_id"])
-        tag = f"#{pid} ⭐膝点" if pid == knee_pid else f"#{pid}"
+        tag = f"#{pid} 膝点" if pid == knee_pid else f"#{pid}"
         gap = r.get("mip_gap")
         rows.append(
             {

@@ -159,14 +159,19 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_demo_elaad(args: argparse.Namespace) -> int:
-    from .data_elaad import ElaadDataError, build_fleet_from_elaad, load_elaad_sessions
+    from .data_elaad import (
+        ElaadDataError,
+        build_fleet_from_elaad,
+        find_elaad_csv,
+        load_elaad_sessions,
+    )
 
-    csv_files = sorted((REPO_ROOT / "data" / "raw" / "elaad").glob("*.csv"))
-    if not csv_files:
+    csv_file = find_elaad_csv()
+    if csv_file is None:
         print("未找到 ElaadNL 数据; 请先运行: python -m v2g.cli fetch-elaad", file=sys.stderr)
         return 2
     try:
-        sessions = load_elaad_sessions(csv_files[0])
+        sessions = load_elaad_sessions(csv_file)
     except ElaadDataError as exc:
         print(f"读取 ElaadNL 失败: {exc}", file=sys.stderr)
         return 2

@@ -230,6 +230,7 @@ data/processed/
 results/
 reports/
 *.parquet
+!data/demo/**/*.parquet
 *.feather
 .env
 .venv-test/

@@ -23,6 +23,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from v2g.battery import LambdaCalibration
 from v2g.config import REPO_ROOT, load_config, reload_config_with_overrides
+from v2g.data_paths import (
+    DataStatus,
+    diagnose_beijing_data,
+    diagnose_elaad_data,
+    get_writable_data_dir,
+    materialize_lfs_targets,
+    resolve_acn_file,
+    sync_modelscope_dataset,
+)
 from v2g.data_acn import (
     AcnDataError,
     build_fleet_from_acn,
@@ -30,8 +39,8 @@ from v2g.data_acn import (
     fetch_acn_sessions,
 )
 from v2g.data_beijing import (
-    BEIJING_DIR,
     BeijingDataError,
+    available_order_months,
     build_fleet_from_beijing,
     derive_price_profile,
     filter_to_day_window,
@@ -73,7 +82,6 @@ from v2g.ui_charts import (
 
 st.set_page_config(
     page_title="V2G 车队多目标优化调度系统",
-    page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -83,10 +91,10 @@ DATA_DIR = REPO_ROOT / "data" / "raw"
 BATTERY_PROFILE_PATH = REPO_ROOT / "results" / "battery_profile.json"
 
 TARIFF_DISPLAY_NAMES = {
-    "gd_2026": "gd_2026 · 广东珠三角 2026（含 V2G 试点价）",
-    "js_2026": "js_2026 · 江苏 2026 近似情景",
-    "us_tou_synth": "us_tou_synth · 美国工作场所合成 TOU",
-    "flat": "flat · 平价零套利校验",
+    "gd_2026": "gd_2026 · 广东珠三角 2026",
+    "js_2026": "js_2026 · 江苏 2026 近似",
+    "us_tou_synth": "us_tou_synth · 美国合成 TOU",
+    "flat": "flat · 平价校验",
 }
 
 LAMBDA_MODE_LABELS = {
@@ -97,296 +105,574 @@ LAMBDA_MODE_LABELS = {
 
 
 # ----------------------------------------------------------------------
-# 样式注入
+# 样式注入（精密电网调度台 · Swiss Grid Instrumentation）
 # ----------------------------------------------------------------------
 def _inject_custom_css() -> None:
     st.markdown(
         """
         <style>
-        /* 主容器与留白优化：避开顶部 Streamlit 工具栏 */
+        :root {
+            --v2g-bg: #F7F8F7;
+            --v2g-surface: #FFFFFF;
+            --v2g-border: #DDE2E5;
+            --v2g-border-strong: #C5CED4;
+            --v2g-ink: #111827;
+            --v2g-muted: #52606D;
+            --v2g-subtle: #7B8794;
+            --v2g-accent: #0B5D56;
+            --v2g-accent-soft: #EBF5F3;
+            --v2g-warn-bg: #FEF9EC;
+            --v2g-warn-border: #D97706;
+            --v2g-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+            --v2g-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        /* 画布满展宽屏：仅隐藏 Deploy/菜单，完整保留侧边栏展开与折叠按钮（兼容 ModelScope/iframe/手机端） */
         .block-container {
-            padding-top: 3.6rem;
-            padding-bottom: 2.5rem;
-            max-width: 1440px;
+            padding-top: 2.8rem;
+            padding-left: 2.2rem;
+            padding-right: 2.2rem;
+            padding-bottom: 2rem;
+            max-width: 100%;
         }
         header[data-testid="stHeader"] {
-            background: rgba(248, 250, 252, 0.85);
+            background: rgba(247, 248, 247, 0.92);
             backdrop-filter: blur(8px);
         }
+        [data-testid="stAppDeployButton"],
+        .stDeployButton,
+        #MainMenu,
+        [data-testid="stMainMenu"] {
+            display: none !important;
+        }
 
-        /* 顶部 Hero Banner */
-        .v2g-hero {
-            background: linear-gradient(120deg, #0F766E 0%, #115E59 55%, #134E4A 100%);
-            color: #FFFFFF;
-            border-radius: 16px;
-            padding: 1.35rem 1.7rem 1.25rem 1.7rem;
-            margin-bottom: 1.1rem;
-            box-shadow: 0 8px 24px rgba(15, 118, 110, 0.16);
-            position: relative;
-            overflow: hidden;
+        /* 统一双行工程页眉（初始态与运行态结构一致，零跳动） */
+        .v2g-masthead {
+            margin-bottom: 0.75rem;
         }
-        .v2g-hero::after {
-            content: "";
-            position: absolute;
-            right: -60px;
-            top: -60px;
-            width: 240px;
-            height: 240px;
-            border-radius: 50%;
-            background: radial-gradient(circle, rgba(94, 234, 212, 0.22) 0%, rgba(94, 234, 212, 0) 70%);
-            pointer-events: none;
-        }
-        .v2g-hero-title {
-            font-size: 1.55rem;
-            font-weight: 700;
-            letter-spacing: -0.01em;
-            margin: 0 0 0.35rem 0;
-            line-height: 1.25;
-        }
-        .v2g-hero-sub {
-            font-size: 0.90rem;
-            color: rgba(240, 253, 250, 0.88);
-            margin: 0 0 0.85rem 0;
-            line-height: 1.5;
-        }
-        .v2g-pill-row {
+        .v2g-masthead-top {
             display: flex;
             flex-wrap: wrap;
-            gap: 0.45rem;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 0.5rem 1.2rem;
+            padding-bottom: 0.55rem;
+            border-bottom: 1.5px solid var(--v2g-ink);
         }
-        .v2g-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.3rem;
-            background: rgba(255, 255, 255, 0.14);
-            border: 1px solid rgba(255, 255, 255, 0.22);
-            color: #F0FDFA;
-            padding: 0.22rem 0.68rem;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 500;
-            backdrop-filter: blur(4px);
+        .v2g-masthead-kicker {
+            font-family: var(--v2g-mono);
+            font-size: 0.70rem;
+            font-weight: 600;
+            letter-spacing: 0.10em;
+            text-transform: uppercase;
+            color: var(--v2g-accent);
+            margin-bottom: 0.15rem;
         }
-
-        /* KPI 卡片美化 */
-        div[data-testid="stMetric"] {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-top: 3px solid #0F766E;
-            border-radius: 12px;
-            padding: 0.85rem 1rem 0.8rem 1rem;
-            min-height: 112px;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        .v2g-masthead-title {
+            font-size: 1.42rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--v2g-ink);
+            line-height: 1.18;
+            margin: 0;
         }
-        div[data-testid="stMetric"]:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
-        }
-        div[data-testid="stMetricLabel"] p {
-            font-size: 0.82rem !important;
-            font-weight: 600 !important;
-            color: #475569 !important;
-        }
-        div[data-testid="stMetricValue"] {
-            font-size: 1.32rem !important;
-            font-weight: 700 !important;
-            color: #0F172A !important;
+        .v2g-masthead-telemetry {
+            font-family: var(--v2g-sans);
             font-variant-numeric: tabular-nums;
+            font-size: 0.78rem;
+            color: var(--v2g-muted);
+            white-space: nowrap;
         }
-        div[data-testid="stMetricDelta"] {
-            font-size: 0.78rem !important;
+        .v2g-masthead-telemetry b {
+            color: var(--v2g-ink);
+            font-weight: 600;
+        }
+        .v2g-meta-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.35rem 1.35rem;
+            align-items: baseline;
+            padding: 0.45rem 0;
+            border-bottom: 1px solid var(--v2g-border);
+        }
+        .v2g-meta-item {
+            font-size: 0.77rem;
+            color: var(--v2g-muted);
+            white-space: nowrap;
+        }
+        .v2g-meta-item b {
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            color: var(--v2g-ink);
+            margin-left: 0.3rem;
+        }
+        /* 图表统一 1px 瑞士白底边框容器（height:auto 避免 padding 触发内部滚动条） */
+        div[data-testid="stPlotlyChart"] {
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 4px;
+            padding: 0.35rem 0.45rem 0.2rem 0.45rem;
+            height: auto !important;
+        }
+        .v2g-section-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 1rem;
+            margin: 0.95rem 0 0.45rem 0;
+        }
+        .v2g-section-meta {
+            font-family: var(--v2g-sans);
+            font-variant-numeric: tabular-nums;
+            font-size: 0.78rem;
+            color: var(--v2g-muted);
+            white-space: nowrap;
         }
 
-        /* 页签栏美化 */
+        /* 单行 5 列瑞士发丝线 KPI 指标带（零多余箭头与问号） */
+        .v2g-kpi-strip {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 4px;
+            margin-bottom: 0.75rem;
+        }
+        @media (max-width: 1024px) {
+            .v2g-kpi-strip {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+            .v2g-kpi-cell {
+                border-bottom: 1px solid var(--v2g-border);
+            }
+        }
+        @media (max-width: 640px) {
+            .v2g-kpi-strip {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            .v2g-kpi-cell:nth-child(even) {
+                border-right: none;
+            }
+            .v2g-kpi-cell:last-child:nth-child(odd) {
+                grid-column: 1 / -1;
+                border-right: none;
+                border-bottom: none;
+            }
+        }
+        .v2g-kpi-cell {
+            padding: 0.72rem 0.95rem 0.68rem 0.95rem;
+            border-right: 1px solid var(--v2g-border);
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            min-width: 0;
+        }
+        .v2g-kpi-cell:last-child {
+            border-right: none;
+        }
+        .v2g-kpi-cell.is-alert {
+            border-left: 2px solid #C81E1E;
+        }
+        .v2g-kpi-label {
+            font-size: 0.74rem;
+            font-weight: 600;
+            color: var(--v2g-muted);
+            margin-bottom: 0.25rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .v2g-kpi-main {
+            display: flex;
+            align-items: baseline;
+            gap: 0.28rem;
+            margin-bottom: 0.22rem;
+        }
+        .v2g-kpi-val {
+            font-family: var(--v2g-mono);
+            font-size: 1.42rem;
+            font-weight: 700;
+            color: var(--v2g-ink);
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+            line-height: 1.1;
+        }
+        .v2g-kpi-val.is-good { color: var(--v2g-accent); }
+        .v2g-kpi-val.is-bad { color: #C81E1E; }
+        .v2g-kpi-unit {
+            font-size: 0.74rem;
+            color: var(--v2g-subtle);
+            white-space: nowrap;
+        }
+        .v2g-kpi-sub {
+            font-size: 0.74rem;
+            color: var(--v2g-muted);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .v2g-kpi-sub.is-bad {
+            color: #C81E1E;
+            font-weight: 600;
+        }
+
+        /* 底线式工程页签 */
         .stTabs [data-baseweb="tab-list"] {
-            gap: 0.35rem;
-            background: #FFFFFF;
-            padding: 0.35rem;
-            border-radius: 12px;
-            border: 1px solid #E2E8F0;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+            gap: 1.4rem;
+            background: transparent;
+            padding: 0;
+            border-bottom: 1px solid var(--v2g-border);
+            margin-bottom: 1rem;
         }
         .stTabs [data-baseweb="tab"] {
-            height: 2.4rem;
-            border-radius: 8px;
-            padding: 0 1rem;
+            height: 2.35rem;
+            padding: 0 0.15rem;
+            border-radius: 0;
             font-weight: 600;
             font-size: 0.88rem;
-            color: #475569;
+            color: var(--v2g-muted);
+            background: transparent !important;
         }
         .stTabs [aria-selected="true"] {
-            background: #F0FDFA !important;
-            color: #0F766E !important;
+            color: var(--v2g-ink) !important;
+            background: transparent !important;
         }
         .stTabs [data-baseweb="tab-highlight"] {
-            background-color: #0F766E !important;
+            background-color: var(--v2g-accent) !important;
             height: 2px !important;
         }
 
-        /* 内容卡片与提示条 */
-        .v2g-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 12px;
-            padding: 1rem 1.15rem;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-            margin-bottom: 0.75rem;
+        /* 精密仪表指标卡 */
+        div[data-testid="stMetric"] {
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 6px;
+            padding: 0.85rem 1rem 0.78rem 1rem;
+            min-height: 102px;
+            box-shadow: none;
         }
-        .v2g-preset-grid {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 1rem;
-            align-items: stretch;
-            margin-bottom: 0.55rem;
+        div[data-testid="stMetricLabel"] p {
+            font-size: 0.78rem !important;
+            font-weight: 600 !important;
+            color: var(--v2g-muted) !important;
+            letter-spacing: 0.01em;
+        }
+        div[data-testid="stMetricValue"] {
+            font-size: 1.40rem !important;
+            font-weight: 700 !important;
+            color: var(--v2g-ink) !important;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+        }
+        div[data-testid="stMetricDelta"] {
+            font-size: 0.75rem !important;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 区块眉标（现代中文无衬线 + 左侧细绿标，告别等宽中文字体回退） */
+        .v2g-kicker {
+            font-family: var(--v2g-sans);
+            font-size: 0.84rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            color: #1F2937;
+            border-left: 2.5px solid var(--v2g-accent);
+            padding-left: 0.5rem;
+            line-height: 1.25;
+            margin: 0.35rem 0 0.7rem 0;
+        }
+
+        /* 预设情景卡片：桌面端按同列弹性拉齐等高（任意宽屏/iframe下零高度差），移动端自动全宽竖排 */
+        @media (min-width: 641px) {
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) {
+                align-items: stretch !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) > div[data-testid="stColumn"],
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) > div[data-testid="stColumn"] > div,
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) [data-testid="stVerticalBlock"],
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) [data-testid="stElementContainer"]:has(.v2g-preset-card),
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) [data-testid="stElementContainer"]:has(.v2g-preset-card) div:has(.v2g-preset-card) {
+                display: flex !important;
+                flex-direction: column !important;
+                flex: 1 1 auto !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) [data-testid="stElementContainer"]:has(button) {
+                flex: 0 0 auto !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.v2g-preset-card) .v2g-preset-card {
+                flex: 1 1 auto !important;
+            }
         }
         .v2g-preset-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-top: 4px solid #0F766E;
-            border-radius: 12px;
-            padding: 1rem 1.15rem;
-            min-height: 164px;
-            height: 100%;
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 6px;
+            padding: 1.05rem 1.15rem 0.95rem 1.15rem;
+            min-height: 158px;
+            flex: 1 1 auto;
             width: 100%;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
             box-sizing: border-box;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
-        }
-        .v2g-preset-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 22px rgba(15, 23, 42, 0.12);
-        }
-        .v2g-preset-teal { border-top-color: #0F766E; }
-        .v2g-preset-amber { border-top-color: #D97706; }
-        .v2g-preset-blue { border-top-color: #2563EB; }
-        .v2g-preset-badge {
-            display: inline-block;
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 0.12rem 0.55rem;
-            border-radius: 999px;
             margin-bottom: 0.45rem;
         }
-        .v2g-badge-teal { background: #CCFBF1; color: #0F766E; }
-        .v2g-badge-amber { background: #FEF3C7; color: #B45309; }
-        .v2g-badge-blue { background: #DBEAFE; color: #1D4ED8; }
-        .v2g-preset-meta {
-            margin-top: 0.7rem;
-            font-size: 0.76rem;
-            color: #64748B;
-            font-weight: 500;
+        .v2g-preset-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 0.5rem;
+            margin-bottom: 0.55rem;
+            padding-bottom: 0.45rem;
+            border-bottom: 1px solid #EEF1F3;
         }
-        .v2g-section-spacer { height: 0.75rem; }
-        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"] {
-            border-radius: 10px;
-            font-weight: 600;
-            padding-top: 0.55rem;
-            padding-bottom: 0.55rem;
-            box-shadow: 0 4px 12px rgba(15, 118, 110, 0.25);
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
-        }
-        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"]:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 8px 18px rgba(15, 118, 110, 0.32);
-        }
-        .v2g-card-title {
-            font-size: 0.96rem;
+        .v2g-preset-idx {
+            font-family: var(--v2g-mono);
+            font-size: 0.74rem;
             font-weight: 700;
-            color: #0F172A;
-            margin: 0 0 0.55rem 0;
+            color: var(--v2g-accent);
         }
-        .v2g-stale-banner {
-            background: #FFFBEB;
-            border: 1px solid #FCD34D;
-            border-left: 4px solid #D97706;
-            color: #92400E;
-            border-radius: 10px;
-            padding: 0.65rem 1rem;
-            margin-bottom: 0.9rem;
-            font-size: 0.86rem;
+        .v2g-preset-tag {
+            font-family: var(--v2g-mono);
+            font-size: 0.70rem;
+            color: var(--v2g-subtle);
+            letter-spacing: 0.04em;
+        }
+        .v2g-preset-title {
+            font-size: 1.02rem;
+            font-weight: 700;
+            color: var(--v2g-ink);
+            margin: 0 0 0.35rem 0;
+        }
+        .v2g-preset-desc {
+            font-size: 0.83rem;
+            color: var(--v2g-muted);
+            line-height: 1.5;
+            margin: 0;
+        }
+        .v2g-preset-meta {
+            margin-top: 0.75rem;
+            padding-top: 0.5rem;
+            border-top: 1px dashed var(--v2g-border);
+            font-family: var(--v2g-sans);
+            font-variant-numeric: tabular-nums;
+            font-size: 0.76rem;
             font-weight: 500;
+            color: var(--v2g-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
-        .v2g-step-grid {
+
+        /* 按钮克制直角化 + 次级细线按钮区分层级 */
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"],
+        section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 0.85rem;
+            padding-top: 0.46rem;
+            padding-bottom: 0.46rem;
+            box-shadow: none;
+            border: 1px solid var(--v2g-accent);
+        }
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="secondary"] {
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 0.85rem;
+            padding-top: 0.46rem;
+            padding-bottom: 0.46rem;
+            background: var(--v2g-surface);
+            color: var(--v2g-accent);
+            border: 1px solid var(--v2g-accent);
+            box-shadow: none;
+        }
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="secondary"]:hover {
+            background: var(--v2g-accent-soft);
+        }
+        div[data-testid="stMainBlockContainer"] .stButton > button[kind="primary"]:hover,
+        section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
+            filter: brightness(0.94);
+        }
+
+        /* 参数键值对板 */
+        .v2g-kv-panel {
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 6px;
+            padding: 0.15rem 0.95rem;
+            margin-bottom: 0.85rem;
+        }
+        .v2g-kv-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 1rem;
+            padding: 0.52rem 0;
+            border-bottom: 1px solid #EEF1F3;
+            font-size: 0.84rem;
+        }
+        .v2g-kv-row:last-child {
+            border-bottom: none;
+        }
+        .v2g-kv-key {
+            color: var(--v2g-muted);
+        }
+        .v2g-kv-val {
+            font-family: var(--v2g-sans);
+            font-variant-numeric: tabular-nums;
+            font-weight: 600;
+            color: var(--v2g-ink);
+            text-align: right;
+        }
+
+        /* 单车状态条 */
+        .v2g-veh-strip {
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 0.85rem;
-            align-items: stretch;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 0.5rem;
+            background: var(--v2g-surface);
+            border: 1px solid var(--v2g-border);
+            border-radius: 6px;
+            padding: 0.65rem 0.9rem;
+            margin: 0.35rem 0 0.75rem 0;
         }
         @media (max-width: 960px) {
-            .v2g-step-grid {
+            .v2g-veh-strip {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+        }
+        @media (max-width: 640px) {
+            .v2g-veh-strip {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
-        .v2g-step-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 12px;
-            padding: 0.95rem 1.05rem;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-            display: flex;
-            flex-direction: column;
-            height: 100%;
-            box-sizing: border-box;
+        /* 移动端自适应精修 */
+        @media (max-width: 768px) {
+            .block-container {
+                padding-top: 2.8rem;
+                padding-left: 0.9rem;
+                padding-right: 0.9rem;
+                padding-bottom: 1.8rem;
+            }
+            .v2g-masthead-title {
+                font-size: 1.2rem;
+            }
+            .v2g-masthead-telemetry,
+            .v2g-meta-item,
+            .v2g-section-meta,
+            .v2g-preset-meta {
+                white-space: normal;
+            }
+            .v2g-section-bar {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.25rem;
+            }
+            .v2g-preset-card {
+                min-height: auto;
+            }
+            .stTabs [data-baseweb="tab-list"] {
+                gap: 0.85rem;
+                overflow-x: auto;
+                flex-wrap: nowrap;
+                scrollbar-width: none;
+            }
         }
-        .v2g-step-num {
-            display: inline-block;
-            background: #CCFBF1;
-            color: #0F766E;
-            font-weight: 700;
-            font-size: 0.75rem;
-            padding: 0.15rem 0.5rem;
-            border-radius: 999px;
-            margin-bottom: 0.4rem;
+        .v2g-veh-cell-k {
+            font-size: 0.72rem;
+            color: var(--v2g-subtle);
+            margin-bottom: 0.1rem;
         }
-        .v2g-step-title {
-            font-weight: 700;
-            font-size: 0.92rem;
-            color: #0F172A;
-            margin-bottom: 0.25rem;
-        }
-        .v2g-step-desc {
-            font-size: 0.82rem;
-            color: #475569;
-            line-height: 1.5;
-        }
-        .v2g-side-section {
-            font-size: 0.74rem;
-            font-weight: 700;
-            letter-spacing: 0.06em;
-            color: #64748B;
-            text-transform: uppercase;
-            margin: 0.75rem 0 0.35rem 0;
-        }
-        .v2g-veh-strip {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.6rem;
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 10px;
-            padding: 0.65rem 0.95rem;
-            margin: 0.4rem 0 0.75rem 0;
-            font-size: 0.84rem;
-            color: #334155;
-        }
-        .v2g-veh-strip span b {
-            color: #0F172A;
+        .v2g-veh-cell-v {
+            font-family: var(--v2g-sans);
+            font-variant-numeric: tabular-nums;
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: var(--v2g-ink);
         }
 
-        /* 侧边栏微调 */
-        section[data-testid="stSidebar"] {
-            border-right: 1px solid #E2E8F0;
+        /* 过期参数提示条 */
+        .v2g-stale-banner {
+            background: var(--v2g-warn-bg);
+            border: 1px solid #F3D19C;
+            border-left: 3px solid var(--v2g-warn-border);
+            color: #92400E;
+            border-radius: 4px;
+            padding: 0.55rem 0.9rem;
+            margin-bottom: 0.85rem;
+            font-size: 0.84rem;
+            font-weight: 500;
         }
-        section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
-            border-radius: 10px;
+
+        /* 空状态简明提示 */
+        .v2g-empty-note {
+            background: var(--v2g-surface);
+            border: 1px dashed var(--v2g-border-strong);
+            border-radius: 6px;
+            padding: 1.1rem 1.25rem;
+            color: var(--v2g-muted);
+            font-size: 0.86rem;
+        }
+
+        /* 侧边栏紧凑间距 + 底部操作按钮吸底可见，消除顶部多余留白 */
+        section[data-testid="stSidebar"] {
+            background: var(--v2g-surface);
+            border-right: 1px solid var(--v2g-border);
+        }
+        section[data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
+            min-height: 2.4rem;
+            padding: 0.35rem 0.75rem 0 0.75rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+            padding-top: 0.45rem;
+            padding-bottom: 1.5rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+            gap: 0.55rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stElementContainer"]:has(button[kind="primary"]) {
+            position: sticky;
+            bottom: 0;
+            z-index: 20;
+            background: var(--v2g-surface);
+            padding: 0.55rem 0 0.65rem 0;
+            border-top: 1px solid var(--v2g-border);
+            margin-top: 0.45rem;
+        }
+        .v2g-side-brand {
+            font-family: var(--v2g-mono);
+            font-size: 0.68rem;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+            color: var(--v2g-accent);
+            margin-bottom: 0.08rem;
+        }
+        .v2g-side-title {
+            font-size: 1.00rem;
+            font-weight: 700;
+            color: var(--v2g-ink);
+            margin: 0 0 0.35rem 0;
+            padding-bottom: 0.5rem;
+            border-bottom: 1px solid var(--v2g-border);
+        }
+        .v2g-side-section {
+            font-family: var(--v2g-sans);
+            font-variant-numeric: tabular-nums;
+            font-size: 0.78rem;
             font-weight: 600;
-            padding-top: 0.55rem;
-            padding-bottom: 0.55rem;
-            box-shadow: 0 4px 12px rgba(15, 118, 110, 0.22);
+            letter-spacing: 0.03em;
+            color: #334155;
+            margin: 0.75rem 0 0.25rem 0;
+            padding-top: 0.65rem;
+            padding-bottom: 0.45rem;
+            border-top: 1px solid var(--v2g-border);
+        }
+        .v2g-side-section.is-first {
+            margin-top: 0.35rem;
+            padding-top: 0;
+            padding-bottom: 0.45rem;
+            border-top: none;
         }
         </style>
         """,
@@ -408,13 +694,69 @@ def cached_elaad(path_str: str, mtime: float) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def cached_beijing_stations() -> pd.DataFrame:
-    return load_beijing_stations()
+def cached_beijing_stations(base_dir: str | None = None) -> pd.DataFrame:
+    return load_beijing_stations(base_dir=base_dir)
 
 
 @st.cache_data(show_spinner=False)
-def cached_beijing_day(date: str) -> pd.DataFrame:
-    return load_beijing_orders(date=date)
+def cached_beijing_day(date: str, base_dir: str | None = None) -> pd.DataFrame:
+    return load_beijing_orders(date=date, base_dir=base_dir)
+
+
+@st.cache_resource(show_spinner=False)
+def _auto_sync_modelscope_dataset(dataset_id: str, revision: str) -> tuple[str | None, str | None]:
+    """进程内只同步一次 ModelScope 数据集, 返回 (目录, 错误信息)."""
+    try:
+        dest = sync_modelscope_dataset(dataset_id, revision=revision or None)
+        return str(dest), None
+    except Exception as exc:  # noqa: BLE001 - 将任意同步失败展示给用户
+        return None, str(exc)
+
+
+def _maybe_sync_dataset(status: DataStatus) -> str | None:
+    """数据未就绪且配置了 V2G_MODELSCOPE_DATASET 时触发同步, 返回错误信息."""
+    dataset_id = os.environ.get("V2G_MODELSCOPE_DATASET", "").strip()
+    if status.status == "ready" or not dataset_id:
+        return None
+    revision = os.environ.get("V2G_MODELSCOPE_REVISION", "").strip()
+    with st.spinner("正在从 ModelScope 数据集同步数据……"):
+        _dir, err = _auto_sync_modelscope_dataset(dataset_id, revision)
+    return err
+
+
+@st.cache_resource(show_spinner=False)
+def _auto_materialize_lfs(kind: str, target_strs: tuple[str, ...]) -> tuple[bool, str]:
+    """进程内只自动尝试拉取一次 Git LFS 实体文件."""
+    return materialize_lfs_targets(
+        [Path(s) for s in target_strs],
+        dataset_kind="beijing" if kind == "beijing" else "elaad",
+    )
+
+
+def _maybe_materialize_lfs(kind: str, status: DataStatus) -> str | None:
+    """检测到 LFS 指针时自动尝试拉取实体, 失败时返回原因说明."""
+    if status.status != "lfs_pointer":
+        return None
+    targets = status.lfs_candidates or ((status.path,) if status.path else ())
+    if not targets:
+        return None
+    label = "北京订单" if kind == "beijing" else "ElaadNL"
+    with st.spinner(f"正在拉取 {label} 实体数据……"):
+        ok, msg = _auto_materialize_lfs(kind, tuple(str(p) for p in targets))
+    return None if ok else msg
+
+
+def _lfs_paths_text(status: DataStatus) -> str:
+    paths = status.lfs_candidates or ((status.path,) if status.path else ())
+    return "；".join(str(p) for p in paths)
+
+
+def _search_hint(status: DataStatus) -> str:
+    searched = "；".join(str(p) for p in status.searched[:6])
+    return (
+        f"已查找：{searched}。可设置环境变量 V2G_DATA_DIR、V2G_BEIJING_DIR、"
+        "V2G_MODELSCOPE_STUDIO 或 V2G_MODELSCOPE_DATASET 指定数据来源。"
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -423,18 +765,25 @@ def cached_battery_profile(path_str: str, mtime: float) -> dict[str, Any]:
         return json.load(f)
 
 
+def _beijing_status() -> DataStatus:
+    return diagnose_beijing_data()
+
+
 def _beijing_available() -> bool:
-    return BEIJING_DIR.exists() and bool(list(BEIJING_DIR.glob("orders_*_public.parquet")))
+    return _beijing_status().status == "ready"
+
+
+def _elaad_status() -> DataStatus:
+    return diagnose_elaad_data()
 
 
 def _elaad_file() -> Path | None:
-    files = sorted((DATA_DIR / "elaad").glob("*.csv"))
-    return files[0] if files else None
+    st_ = _elaad_status()
+    return st_.path if st_.status == "ready" else None
 
 
 def _acn_cached_file() -> Path | None:
-    path = DATA_DIR / "acn_sessions.csv"
-    return path if path.exists() else None
+    return resolve_acn_file()
 
 
 def _load_acn_csv(path: Path) -> pd.DataFrame:
@@ -464,7 +813,7 @@ def _init_session_defaults() -> None:
     )
     defaults: dict[str, Any] = {
         "cfg_source": "synthetic",
-        "cfg_n_vehicles": 30,
+        "cfg_n_vehicles": 20,
         "cfg_tariff": default_tariff,
         "cfg_chemistry": APP_CONFIG.battery.chemistry,
         "cfg_participation": 0.6,
@@ -515,7 +864,7 @@ def _make_fleet(
             tariff=tariff,
             battery=battery,
         )
-        return fleet, "合成车队（中国通勤场景）"
+        return fleet, "合成车队"
     if source == "elaad":
         path = _elaad_file()
         if path is None:
@@ -532,11 +881,11 @@ def _make_fleet(
             participation=participation,
             bidirectional_share=bidirectional,
         )
-        return fleet, f"ElaadNL 公开真实会话（{elaad_date}）"
+        return fleet, f"ElaadNL ({elaad_date})"
     if source == "acn":
         path = _acn_cached_file()
         if path is None:
-            raise AcnDataError("尚未获取 ACN 数据；请设置 ACN_TOKEN 后拉取，或使用 CLI fetch-acn")
+            raise AcnDataError("尚未获取 ACN 数据；请设置 ACN_TOKEN 或使用 CLI fetch-acn")
         sessions = _load_acn_csv(path)
         fleet = build_fleet_from_acn(
             sessions,
@@ -549,7 +898,7 @@ def _make_fleet(
             participation=participation,
             bidirectional_share=bidirectional,
         )
-        return fleet, f"ACN-Data 真实会话（{acn_date}）"
+        return fleet, f"ACN-Data ({acn_date})"
     raise ValueError(f"未知数据源：{source}")
 
 
@@ -578,38 +927,47 @@ def _calibration_fleet(
 
 
 # ----------------------------------------------------------------------
-# KPI 与表格组件
+# 页眉、KPI 与表格组件
 # ----------------------------------------------------------------------
-def _render_hero(run_data: dict[str, Any] | None) -> None:
+def _render_masthead(run_data: dict[str, Any] | None, primary_result: SimulationResult | None = None) -> None:
     if run_data is None:
-        pills = [
-            "开源求解器 · HiGHS",
-            "车网协同 · 滚动闭环调度",
-            "兼顾电池健康与防提前离网",
-            "支持收益—寿命多目标权衡",
+        telemetry = "求解器 <b>HiGHS MILP</b> · 步长 <b>15 min</b> · 状态 <b>待运行</b>"
+        meta_items = [
+            ("默认数据源", "合成车队"),
+            ("默认电价", APP_CONFIG.simulation.default_tariff),
+            ("默认策略", STRATEGY_LABELS.get(APP_CONFIG.simulation.default_strategy, "robust")),
         ]
     else:
         p = run_data["params"]
         fleet: FleetDay = run_data["fleet"]
-        pills = [
-            f"数据源 · {run_data['source_label']}",
-            f"电价 · {run_data['tariff'].name}",
-            f"车队 · {len(fleet.vehicles)} 辆 / {p['chemistry']}",
-            f"策略 · {STRATEGY_LABELS.get(p['strategy'], p['strategy'])}",
-            f"调度模式 · {'滚动重优化' if p['mpc'] else '日前开环'}",
-            f"调峰结算 · {p['peak_incentive']:.1f} 元/kW/日",
+        if primary_result is not None:
+            solve_s = float(primary_result.metrics.get("solve_time_s", 0.0))
+            solve_cnt = int(primary_result.metrics.get("solve_count", 0))
+            telemetry = f"求解耗时 <b>{solve_s:.2f} s</b> · <b>{solve_cnt} 次 MILP</b> · 变压器上限 <b>{fleet.site_limit_kw:.0f} kW</b>"
+        else:
+            telemetry = f"变压器上限 <b>{fleet.site_limit_kw:.0f} kW</b>"
+        meta_items = [
+            ("数据", run_data["source_label"]),
+            ("电价", run_data["tariff"].name),
+            ("车队", f"{len(fleet.vehicles)} 辆 / {p['chemistry']}"),
+            ("策略", STRATEGY_LABELS.get(p["strategy"], p["strategy"])),
+            ("模式", "MPC" if p["mpc"] else "日前"),
+            ("调峰", f"{p['peak_incentive']:.1f} 元/kW/日"),
         ]
-    pills_html = "".join(f'<span class="v2g-pill">{text}</span>' for text in pills)
+    meta_html = "".join(
+        f'<span class="v2g-meta-item">{k}<b>{v}</b></span>' for k, v in meta_items
+    )
     st.markdown(
-        f"""
-        <div class="v2g-hero">
-            <div class="v2g-hero-title">⚡ 兼顾电池健康与用户意愿的 V2G 车队多目标优化调度系统</div>
-            <div class="v2g-hero-sub">
-                读取车机上报的用车需求 → 统筹电价套利、电网削峰与电池寿命 → 滚动闭环调度与多维结算
-            </div>
-            <div class="v2g-pill-row">{pills_html}</div>
-        </div>
-        """,
+        f'<div class="v2g-masthead">'
+        f'<div class="v2g-masthead-top">'
+        f'<div>'
+        f'<div class="v2g-masthead-kicker">V2G FLEET DISPATCH · MULTI-OBJECTIVE OPTIMIZATION</div>'
+        f'<div class="v2g-masthead-title">V2G 车队多目标优化调度系统</div>'
+        f'</div>'
+        f'<div class="v2g-masthead-telemetry">{telemetry}</div>'
+        f'</div>'
+        f'<div class="v2g-meta-bar">{meta_html}</div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
@@ -627,62 +985,47 @@ def _render_kpi_cards(result: SimulationResult) -> None:
     efc_total = float(m.get("efc_total", 0.0))
     peak_inc_rate = float(m.get("peak_incentive_cny_per_kw_day", 0.0))
     peak_inc_rev = float(m.get("peak_incentive_revenue_cny", 0.0))
-    solve_s = float(m.get("solve_time_s", 0.0))
-    solve_cnt = int(m.get("solve_count", 0))
 
-    row1 = st.columns(3)
-    row1[0].metric(
-        "车队总净成本",
-        f"{total_cost:.1f} 元/日",
-        delta=f"较 B0 省 {b0_delta:+.1f} 元" if result.strategy != "uncontrolled" else "基线参考",
-        delta_color="normal" if b0_delta >= 0 else "inverse",
-        help="EV 净电费 + 电池退化 + 可避免缺口罚金 + 越限罚金 - 调峰容量结算",
+    b0_note = (
+        "B0 无序基线"
+        if result.strategy == "uncontrolled"
+        else (f"较 B0 降 {b0_delta:.1f} 元" if b0_delta >= 0 else f"较 B0 增 {-b0_delta:.1f} 元")
     )
-    row1[1].metric(
-        "较 V1G 净节省",
-        f"{v1g_delta:+.1f} 元/日",
-        delta="比单向充电更省" if v1g_delta > 0.05 else ("与单向充电持平" if abs(v1g_delta) <= 0.05 else "比单向充电更贵"),
-        delta_color="normal" if v1g_delta >= -0.05 else "inverse",
-        help="V1G 总净成本 − 当前策略总净成本（含电费、退化、缺口与调峰）；正值表示比谷时单向充电更省钱，负值表示更贵",
-    )
-    row1[2].metric(
-        "峰值削减率",
-        f"{peak_red:+.1f} %",
-        delta=f"站点峰值 {peak_kw:.1f} kW",
-        delta_color="off",
-        help="相对 B0 无序充电站点最大进口功率的削减百分比",
-    )
-    row2 = st.columns(3)
-    row2[0].metric(
-        "SOC 达标率",
-        f"{sat_pct:.1f} %",
-        delta=f"可避免缺口 {avoidable_sf:.1f} kWh",
-        delta_color="off" if avoidable_sf <= 1e-6 else "inverse",
-        help="实际离网 SOC 满足实际期望需求的比例",
-    )
-    if peak_inc_rate > 0:
-        row2[1].metric(
+    v1g_cls = "is-good" if v1g_delta > 0.05 else ("is-bad" if v1g_delta < -0.05 else "")
+    v1g_note = "优于单向谷充" if v1g_delta > 0.05 else ("持平单向谷充" if abs(v1g_delta) <= 0.05 else "高于单向谷充")
+    sf_alert = avoidable_sf > 1e-4
+
+    fifth = (
+        (
             "调峰容量结算",
-            f"{peak_inc_rev:+.1f} 元/日",
-            delta=f"电池退化 {deg_cost:.1f} 元",
-            delta_color="off",
-            help="合成调峰容量补偿情景（非真实市场报价）",
+            f"{peak_inc_rev:+.1f}",
+            "元/日",
+            f"电池退化 {deg_cost:.1f} 元",
+            "is-good" if peak_inc_rev > 0.05 else ("is-bad" if peak_inc_rev < -0.05 else ""),
+            False,
         )
-    else:
-        row2[1].metric(
-            "电池退化成本",
-            f"{deg_cost:.1f} 元/日",
-            delta=f"车队总计 {efc_total:.2f} EFC",
-            delta_color="off",
-            help="事后雨流计数 + 日历老化折算的总电池退化成本",
-        )
-    row2[2].metric(
-        "求解耗时",
-        f"{solve_s:.2f} s",
-        delta=f"HiGHS 求解 {solve_cnt} 次" if solve_cnt > 0 else "启发式基线",
-        delta_color="off",
-        help="HiGHS MILP 累计求解时间",
+        if peak_inc_rate > 0
+        else ("电池退化成本", f"{deg_cost:.1f}", "元/日", f"累计 {efc_total:.2f} EFC", "", False)
     )
+    items = [
+        ("车队总净成本", f"{total_cost:.1f}", "元/日", b0_note, "", False),
+        ("较 V1G 净节省", f"{v1g_delta:+.1f}", "元/日", v1g_note, v1g_cls, False),
+        ("峰值削减率", f"{peak_red:+.1f}", "%", f"站点峰值 {peak_kw:.1f} kW", "is-good" if peak_red > 0.05 else "", False),
+        ("SOC 达标率", f"{sat_pct:.1f}", "%", f"可避免缺口 {avoidable_sf:.1f} kWh", "is-bad" if sf_alert else "", sf_alert),
+        fifth,
+    ]
+    cells_html = "".join(
+        f'<div class="v2g-kpi-cell{" is-alert" if is_alert else ""}">'
+        f'<div class="v2g-kpi-label">{label}</div>'
+        f'<div class="v2g-kpi-main">'
+        f'<span class="v2g-kpi-val {val_cls}">{val}{"%" if unit == "%" else ""}</span>'
+        f'{"" if unit == "%" else f"<span class=v2g-kpi-unit>{unit}</span>"}'
+        f'</div>'
+        f'<div class="v2g-kpi-sub{" is-bad" if is_alert else ""}">{sub}</div>'
+        f'</div>'
+        for label, val, unit, sub, val_cls, is_alert in items
+    )
+    st.markdown(f'<div class="v2g-kpi-strip">{cells_html}</div>', unsafe_allow_html=True)
 
 
 def _format_prov_value(key: str, val: Any) -> str:
@@ -698,20 +1041,18 @@ def _format_prov_value(key: str, val: Any) -> str:
 
 
 def _render_glossary(key_prefix: str) -> None:
-    """术语与符号说明：总览页用通俗语言，公式符号集中放在这里。"""
-    with st.expander("📖 核心术语与符号说明", expanded=False):
+    with st.expander("术语与符号口径", expanded=False):
         st.dataframe(
             pd.DataFrame(
                 [
-                    {"术语/符号": "SOC", "通俗解释": "电池剩余电量百分比", "专业口径": "State of Charge，0–1 小数或百分比"},
-                    {"术语/符号": "DoD", "通俗解释": "一次充放电循环的深浅，越深损耗越大", "专业口径": "Depth of Discharge，雨流计数提取循环深度"},
-                    {"术语/符号": "λ_thr", "通俗解释": "电池折旧单价（每充放 1 kWh 的损耗成本）", "专业口径": "元/kWh 电池侧吞吐，λ_thr = λ_dis / 2，按 DoD 标定"},
-                    {"术语/符号": "1-α", "通俗解释": "防提前离网保障率", "专业口径": "离网时间分位数鲁棒缓冲的覆盖率"},
-                    {"术语/符号": "EFC", "通俗解释": "等效满循环次数", "专业口径": "电池侧总吞吐 / (2 × 容量)"},
-                    {"术语/符号": "V1G", "通俗解释": "只充电、不放电的谷时智能充电", "专业口径": "单向可控充电基线 (B1)"},
-                    {"术语/符号": "V2G", "通俗解释": "车辆可向电网放电", "专业口径": "Vehicle-to-Grid，双向充放电"},
-                    {"术语/符号": "MILP / MPC", "通俗解释": "把调度写成数学模型求最优，并随新信息滚动重算", "专业口径": "混合整数线性规划；模型预测控制"},
-                    {"术语/符号": "ε-约束 / Pareto", "通俗解释": "在“省钱”和“保护电池”之间找出不再能同时变好的折中方案", "专业口径": "固定 f2 上限、最小化 f1，扫描得到非支配前沿"},
+                    {"符号": "SOC", "含义": "电池剩余电量比例（0–100%）"},
+                    {"符号": "DoD", "含义": "单次循环放电深度，经雨流计数提取"},
+                    {"符号": "λ_thr", "含义": "电池侧吞吐折旧单价（元/kWh），λ_thr = λ_dis / 2"},
+                    {"符号": "1-α", "含义": "离网时间分位数鲁棒覆盖率"},
+                    {"符号": "EFC", "含义": "等效满循环次数，电池侧总吞吐 / (2 × 容量)"},
+                    {"符号": "V1G / V2G", "含义": "V1G 单向谷时充电；V2G 双向充放电"},
+                    {"符号": "MILP / MPC", "含义": "混合整数线性规划；滚动时域重优化"},
+                    {"符号": "ε-约束", "含义": "限定退化成本上限 f2 最小化净成本 f1，扫描 Pareto 前沿"},
                 ]
             ),
             width="stretch",
@@ -720,7 +1061,6 @@ def _render_glossary(key_prefix: str) -> None:
         )
 
 
-# 溯源表：左列（项目）固定窄宽，右列占满剩余空间
 PROVENANCE_COLUMN_CONFIG = {
     "项目": st.column_config.TextColumn("项目", width=70),
     "取值 / 说明": st.column_config.TextColumn("取值 / 说明", width="large"),
@@ -730,7 +1070,7 @@ SUMMARY_COLUMN_CONFIG = {
     "较V1G节省(元)": st.column_config.NumberColumn(
         "较V1G节省(元)",
         format="%+.1f",
-        help="V1G 总净成本 − 当前策略总净成本（含电费、退化、缺口与调峰）；正值表示比谷时单向充电更省钱，负值表示更贵",
+        help="V1G 总净成本 − 当前策略总净成本；正值表示更省，负值表示更贵",
     ),
 }
 
@@ -765,10 +1105,10 @@ def _provenance_table(fleet: FleetDay, result: SimulationResult | None = None) -
     if result is not None:
         rows.extend(
             [
-                {"项目": "当前展示策略", "取值 / 说明": result.label},
-                {"项目": "鲁棒离网缓冲", "取值 / 说明": f"{result.metrics.get('buffer_steps')} 步（{int(result.metrics.get('buffer_steps', 0)) * 15} 分钟）"},
+                {"项目": "当前策略", "取值 / 说明": result.label},
+                {"项目": "鲁棒缓冲", "取值 / 说明": f"{result.metrics.get('buffer_steps')} 步（{int(result.metrics.get('buffer_steps', 0)) * 15} min）"},
                 {"项目": "退化成本 λ_thr", "取值 / 说明": f"{result.metrics.get('lambda_thr', 0):.3f} 元/kWh 吞吐"},
-                {"项目": "调峰容量结算", "取值 / 说明": f"{result.metrics.get('peak_incentive_cny_per_kw_day', 0):.2f} 元/kW/日（合成情景）"},
+                {"项目": "调峰结算", "取值 / 说明": f"{result.metrics.get('peak_incentive_cny_per_kw_day', 0):.2f} 元/kW/日（合成）"},
                 {"项目": "最大 MIP Gap", "取值 / 说明": f"{result.metrics.get('mip_gap_max', 0) * 100:.2f}%"},
             ]
         )
@@ -857,21 +1197,19 @@ def _render_battery_profile_section(key_prefix: str) -> None:
         )
     except Exception:
         return
-    with st.expander("🔋 实车电池工况佐证（长安 300EV · 120 万行雨流画像）", expanded=False):
+    with st.expander("实车电池工况画像（长安 300EV · 120 万行雨流统计）", expanded=False):
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("有效采样行数", f"{profile.get('valid_rows', 0):,}", delta=f"跨度 {profile.get('time_span_days', 0):.0f} 天", delta_color="off")
-        c2.metric("雨流循环总数", f"{profile.get('rainflow_cycles', 0):,.0f}", delta=f"{profile.get('equivalent_full_cycles', 0):.1f} EFC", delta_color="off")
-        c3.metric("DoD 中位数 / 均值", f"{profile.get('dod_median', 0) * 100:.1f}% / {profile.get('dod_mean', 0) * 100:.1f}%", delta="66.7% 循环 < 5% DoD", delta_color="off")
-        c4.metric("温度范围 / p95 功率", f"{profile.get('temperature_min_c', 0):.0f}~{profile.get('temperature_max_c', 0):.0f} °C", delta=f"p95 {profile.get('power_kw_p95', 0):.1f} kW", delta_color="off")
+        c1.metric("有效采样行", f"{profile.get('valid_rows', 0):,}", delta=f"{profile.get('time_span_days', 0):.0f} 天", delta_color="off")
+        c2.metric("雨流循环数", f"{profile.get('rainflow_cycles', 0):,.0f}", delta=f"{profile.get('equivalent_full_cycles', 0):.1f} EFC", delta_color="off")
+        c3.metric("DoD 中位 / 均值", f"{profile.get('dod_median', 0) * 100:.1f}% / {profile.get('dod_mean', 0) * 100:.1f}%", delta="66.7% < 5% DoD", delta_color="off")
+        c4.metric("温度 / p95 功率", f"{profile.get('temperature_min_c', 0):.0f}~{profile.get('temperature_max_c', 0):.0f} °C", delta=f"{profile.get('power_kw_p95', 0):.1f} kW", delta_color="off")
         st.plotly_chart(
             battery_profile_figure(profile),
             width="stretch",
+            config={"displayModeBar": False},
             key=f"{key_prefix}_battery_profile_chart",
         )
-        st.caption(
-            "来源：Liu et al., Nature Communications (2025), CC BY-NC-ND 4.0（仅本地聚合统计）。"
-            "实车浅循环占主导，支撑本项目采用 DoD 感知退化修正；无 SOH 标签，仅作建模方向佐证。"
-        )
+        st.caption("来源：Liu et al., Nature Communications (2025), CC BY-NC-ND 4.0（聚合统计，无 SOH 标签）。")
 
 
 # ----------------------------------------------------------------------
@@ -918,17 +1256,19 @@ def _run_scenario(
     )
 
     if status_box is not None:
-        status_box.write("1/3 正在构建车队与电价场景……")
+        status_box.write("1/3 构建车队与电价")
     if progress_bar is not None:
-        progress_bar.progress(0.08, text="构建车队与电价场景……")
+        progress_bar.progress(0.08, text="构建车队与电价")
 
     tariff_info = None
     if source == "beijing":
         if not beijing_date or not beijing_station:
             raise ValueError("北京数据源需要选择日期与站点")
-        day_orders = cached_beijing_day(beijing_date)
+        bj_dir = _beijing_status().path
+        bj_dir_str = str(bj_dir) if bj_dir is not None else None
+        day_orders = cached_beijing_day(beijing_date, bj_dir_str)
         window = filter_to_day_window(day_orders, beijing_date, day_start_hour=8)
-        stations = cached_beijing_stations()
+        stations = cached_beijing_stations(bj_dir_str)
         station_rows = stations[stations["station_id"] == beijing_station]
         if station_rows.empty:
             raise ValueError(f"站点不存在：{beijing_station}")
@@ -952,7 +1292,7 @@ def _run_scenario(
             ac_only=beijing_ac_only,
             day_start_hour=8,
         )
-        source_label = f"北京公共充电 {beijing_station} / {beijing_date}"
+        source_label = f"北京 {beijing_station} / {beijing_date}"
     else:
         tariff = load_tariff(tariff_name)
         fleet, source_label = _make_fleet(
@@ -968,9 +1308,9 @@ def _run_scenario(
         )
 
     if status_box is not None:
-        status_box.write("2/3 正在标定 DoD 感知退化成本与分位数鲁棒缓冲……")
+        status_box.write("2/3 标定折旧单价与鲁棒缓冲")
     if progress_bar is not None:
-        progress_bar.progress(0.22, text="标定 DoD 退化成本与鲁棒缓冲……")
+        progress_bar.progress(0.22, text="标定折旧单价与鲁棒缓冲")
 
     cal_fleet = _calibration_fleet(
         source,
@@ -1006,10 +1346,10 @@ def _run_scenario(
             base = strat_idx.get(strat_name, 0)
             frac = 0.25 + 0.75 * ((base + step_done / max(step_total, 1)) / max(total_strats, 1))
             label = STRATEGY_LABELS.get(strat_name, strat_name)
-            progress_bar.progress(min(frac, 1.0), text=f"闭环仿真：{label}（{step_done}/{step_total} 时步）")
+            progress_bar.progress(min(frac, 1.0), text=f"{label}（{step_done}/{step_total}）")
 
     if status_box is not None:
-        status_box.write(f"3/3 正在运行 {total_strats} 组策略闭环仿真……")
+        status_box.write(f"3/3 求解 {total_strats} 组策略闭环仿真")
 
     results = run_strategy_suite(
         fleet,
@@ -1025,7 +1365,7 @@ def _run_scenario(
         progress=_on_progress,
     )
     if progress_bar is not None:
-        progress_bar.progress(1.0, text="仿真完成")
+        progress_bar.progress(1.0, text="完成")
 
     stored_params = _params_comparable(params)
     stored_params["alpha_risk"] = alpha_risk
@@ -1048,17 +1388,21 @@ def _run_scenario(
 # ----------------------------------------------------------------------
 def sidebar() -> dict[str, Any]:
     with st.sidebar:
-        st.markdown("### ⚡ V2G 调度仿真台")
-        st.caption("HiGHS 开源求解 · 15 分钟步长 · 车队级 MILP")
+        st.markdown(
+            '<div class="v2g-side-brand">CONTROL PANEL</div>'
+            '<div class="v2g-side-title">调度参数配置</div>',
+            unsafe_allow_html=True,
+        )
 
-        st.markdown('<div class="v2g-side-section">1. 数据源</div>', unsafe_allow_html=True)
+        st.markdown('<div class="v2g-side-section is-first">01 / 数据源</div>', unsafe_allow_html=True)
         source = st.selectbox(
             "数据源",
             ["synthetic", "elaad", "acn", "beijing"],
             key="cfg_source",
+            label_visibility="collapsed",
             format_func=lambda x: {
-                "synthetic": "合成车队（默认，离线）",
-                "elaad": "ElaadNL 公开真实数据",
+                "synthetic": "合成车队（离线）",
+                "elaad": "ElaadNL 公开会话",
                 "acn": "ACN-Data（需 Token）",
                 "beijing": "北京公共充电订单",
             }[x],
@@ -1071,9 +1415,25 @@ def sidebar() -> dict[str, Any]:
         beijing_ac_only = True
 
         if source == "elaad":
-            path = _elaad_file()
+            elaad_status = _elaad_status()
+            lfs_err = _maybe_materialize_lfs("elaad", elaad_status)
+            if elaad_status.status == "lfs_pointer":
+                elaad_status = _elaad_status()
+            sync_err = _maybe_sync_dataset(elaad_status)
+            if sync_err:
+                st.error(f"ModelScope 数据集同步失败：{sync_err}")
+            if elaad_status.status != "ready":
+                elaad_status = _elaad_status()
+            path = elaad_status.path if elaad_status.status == "ready" else None
             if path is None:
+                if elaad_status.status == "lfs_pointer":
+                    detail = f"自动拉取失败：{lfs_err}。" if lfs_err else ""
+                    st.error(
+                        f"检测到 Git LFS 指针文件而非实体数据：{_lfs_paths_text(elaad_status)}。"
+                        f"{detail}请点击下方在线下载，或设置环境变量 V2G_MODELSCOPE_STUDIO（如 用户名/创空间名）。"
+                    )
                 st.warning("尚未下载 ElaadNL 数据（约 4.7 MB）。")
+                st.caption(_search_hint(elaad_status))
                 if st.button("下载 ElaadNL 数据", width="stretch"):
                     try:
                         with st.spinner("下载并解析……"):
@@ -1088,9 +1448,8 @@ def sidebar() -> dict[str, Any]:
                 elaad_date = st.selectbox(
                     "会话日期",
                     dates,
-                    format_func=lambda d: f"{d}（{int(counts.loc[d])} 条会话）",
+                    format_func=lambda d: f"{d}（{int(counts.loc[d])} 条）",
                 )
-                st.caption("荷兰办公停车场真实会话；CC BY-NC-SA 4.0。")
         elif source == "acn":
             path = _acn_cached_file()
             token = os.environ.get("ACN_TOKEN", "").strip()
@@ -1106,69 +1465,79 @@ def sidebar() -> dict[str, Any]:
                     acn_date = st.selectbox(
                         "ACN 日期",
                         list(dates.index[:20]),
-                        format_func=lambda d: f"{d}（{int(dates.loc[d])} 条会话）",
+                        format_func=lambda d: f"{d}（{int(dates.loc[d])} 条）",
                     )
-                st.caption("已加载本地 ACN 清洗快照；仅限研究用途。")
             elif token:
-                st.success("已检测到 ACN_TOKEN")
                 site = st.selectbox("站点", ["caltech", "jpl", "office001"])
                 if st.button("拉取 ACN 会话（前 5 页）", width="stretch"):
                     try:
                         with st.spinner("拉取 ACN API……"):
                             raw = fetch_acn_sessions(site=site, max_pages=5)
                             clean = clean_acn_sessions(raw, site=site)
-                            DATA_DIR.mkdir(parents=True, exist_ok=True)
-                            clean.to_csv(DATA_DIR / "acn_sessions.csv", index=False, encoding="utf-8-sig")
+                            acn_dir = get_writable_data_dir()
+                            clean.to_csv(acn_dir / "acn_sessions.csv", index=False, encoding="utf-8-sig")
                         st.rerun()
                     except AcnDataError as exc:
                         st.error(str(exc))
             else:
-                st.info(
-                    "ACN-Data 需注册 token。设置环境变量 ACN_TOKEN 后刷新，"
-                    "或先运行：python -m v2g.cli fetch-acn --site caltech"
-                )
+                st.info("需设置环境变量 ACN_TOKEN，或运行 CLI fetch-acn。")
         elif source == "beijing":
-            if not _beijing_available():
+            bj_status = _beijing_status()
+            lfs_err = _maybe_materialize_lfs("beijing", bj_status)
+            if bj_status.status == "lfs_pointer":
+                bj_status = _beijing_status()
+            sync_err = _maybe_sync_dataset(bj_status)
+            if sync_err:
+                st.error(f"ModelScope 数据集同步失败：{sync_err}")
+            if bj_status.status != "ready":
+                bj_status = _beijing_status()
+            if bj_status.status == "lfs_pointer":
+                detail = f"自动拉取失败：{lfs_err}。" if lfs_err else ""
                 st.error(
-                    "未找到北京数据；请把 orders_*.parquet 与 stations_public.parquet "
-                    "放入 data/raw/other/beijing_public_charging/"
+                    f"检测到 Git LFS 指针文件而非实体数据：{_lfs_paths_text(bj_status)}。"
+                    f"{detail}请设置环境变量 V2G_MODELSCOPE_STUDIO（如 用户名/创空间名）或 V2G_MODELSCOPE_DATASET。"
                 )
+                st.caption(_search_hint(bj_status))
+            elif bj_status.status == "zip_only":
+                st.error(
+                    f"仅找到压缩包：{bj_status.path}，请解压为 orders_*_public.parquet 与 stations_public.parquet。"
+                )
+            elif bj_status.status != "ready":
+                st.error("缺少北京数据目录：data/raw/other/beijing_public_charging/")
+                st.caption(_search_hint(bj_status))
             else:
-                beijing_date = st.selectbox(
-                    "北京日期",
-                    ["2025-01-15", "2025-01-16", "2025-07-15", "2025-07-16"],
-                )
+                bj_dir_str = str(bj_status.path)
+                all_dates = ["2025-01-15", "2025-01-16", "2025-07-15", "2025-07-16"]
+                months = available_order_months(bj_status.path)
+                date_options = [d for d in all_dates if d[:7] in months] or all_dates
+                beijing_date = st.selectbox("北京日期", date_options)
                 beijing_ac_only = st.checkbox("仅交流桩（可 V2G）", value=True)
                 try:
-                    day_orders = cached_beijing_day(beijing_date)
+                    day_orders = cached_beijing_day(beijing_date, bj_dir_str)
                     window = filter_to_day_window(day_orders, beijing_date, day_start_hour=8)
-                    stations = cached_beijing_stations()
+                    stations = cached_beijing_stations(bj_dir_str)
                     counts = station_session_counts(
                         window, stations, ac_only=beijing_ac_only, min_sessions=5
                     )
                     if counts.empty:
-                        st.warning("该日期在 08:00—次日 08:00 窗口内没有可用站点。")
+                        st.warning("该日期 08:00—次日 08:00 无可用站点。")
                     else:
                         options = counts.head(30)["station_id"].tolist()
                         labels = {
                             str(r["station_id"]): (
                                 f"{r['station_id']} | {r.get('construction_site', '')} | "
-                                f"{int(r.get('ac_sessions', 0))} 交流；"
-                                f"{int(r.get('charging_gun_num', 0))} 枪"
+                                f"{int(r.get('ac_sessions', 0))} 交流 / {int(r.get('charging_gun_num', 0))} 枪"
                             )
                             for _, r in counts.head(30).iterrows()
                         }
                         beijing_station = st.selectbox(
                             "站点", options, format_func=lambda x: labels.get(str(x), str(x))
                         )
-                    st.caption(
-                        "时间轴 08:00—次日 08:00；充电价由当日订单加权推导，放电价按 0.5 倍电价假设。"
-                    )
                 except BeijingDataError as exc:
                     st.error(str(exc))
 
-        st.markdown('<div class="v2g-side-section">2. 车队与电池</div>', unsafe_allow_html=True)
-        # 保持第一个 slider 为车队规模，兼容自动化测试与直觉操作
+        st.markdown('<div class="v2g-side-section">02 / 车队与电价</div>', unsafe_allow_html=True)
+        # 保持第一个 slider 为车队规模，兼容自动化测试
         n_vehicles = st.slider("车队规模（辆）", 5, 40, step=5, key="cfg_n_vehicles")
         tariff_names = cached_tariff_names()
         tariff_name = st.selectbox(
@@ -1177,13 +1546,13 @@ def sidebar() -> dict[str, Any]:
             key="cfg_tariff",
             disabled=(source == "beijing"),
             format_func=lambda x: TARIFF_DISPLAY_NAMES.get(x, x),
-            help="选择北京数据源时，电价自动由当日真实订单加权推导",
+            help="北京数据源自动由当日订单加权推导充电价",
         )
         chemistry = st.selectbox("电池化学体系", ["LFP", "NMC"], key="cfg_chemistry")
-        participation = st.slider("用户参与意愿比例", 0.2, 1.0, step=0.1, key="cfg_participation")
-        bidirectional = st.slider("双向 V2G 桩比例", 0.0, 1.0, step=0.1, key="cfg_bidirectional")
+        participation = st.slider("用户参与率", 0.2, 1.0, step=0.1, key="cfg_participation")
+        bidirectional = st.slider("双向桩比例", 0.0, 1.0, step=0.1, key="cfg_bidirectional")
 
-        st.markdown('<div class="v2g-side-section">3. 调度与经济性</div>', unsafe_allow_html=True)
+        st.markdown('<div class="v2g-side-section">03 / 策略与经济性</div>', unsafe_allow_html=True)
         strategy_options = ["robust", "deterministic", "no_degradation"]
         strategy = st.selectbox(
             "主调度策略",
@@ -1197,7 +1566,7 @@ def sidebar() -> dict[str, Any]:
             0.99,
             step=0.01,
             key="cfg_coverage",
-            help="对应分位数鲁棒覆盖率 1-α：数值越高，系统为提前离网预留的充电缓冲越充裕，达标率越高，但会更保守。",
+            help="分位数鲁棒覆盖率 1-α；越高越保守",
         )
         peak_incentive = st.slider(
             "调峰容量结算 (元/kW/日)",
@@ -1205,11 +1574,11 @@ def sidebar() -> dict[str, Any]:
             5.0,
             step=0.5,
             key="cfg_peak_incentive",
-            help="合成调峰容量补偿情景，默认 0；用于体现调峰经济价值，非真实市场报价",
+            help="合成情景参数，默认 0；非真实市场报价",
         )
-        mpc_enabled = st.checkbox("启用滚动 MPC 重优化", key="cfg_mpc")
+        mpc_enabled = st.checkbox("启用滚动 MPC", key="cfg_mpc")
 
-        with st.expander("高级设置（退化口径 / 罚金 / 对照）", expanded=False):
+        with st.expander("高级参数", expanded=False):
             lambda_mode = st.selectbox(
                 "退化成本口径",
                 ["dod_aware", "reference", "custom"],
@@ -1245,7 +1614,7 @@ def sidebar() -> dict[str, Any]:
                         format="%.3f",
                         disabled=True,
                         key=f"cfg_lambda_disp_ref_{chemistry}",
-                        help="按参考 80% DoD 循环寿命公式计算的固定吞吐单价",
+                        help="按 80% DoD 参考循环寿命计算的固定单价",
                     )
                 else:
                     dod_thr = _matching_dod_lambda_thr(
@@ -1273,15 +1642,15 @@ def sidebar() -> dict[str, Any]:
                             format="%.3f",
                             disabled=True,
                             key=f"cfg_lambda_disp_dod_{dod_thr:.3f}",
-                            help="按本轮实际循环 DoD 中位数自动标定的吞吐单价；修改车队或化学体系后重新运行仿真更新",
+                            help="按本轮实际循环 DoD 中位数标定",
                         )
                     else:
                         st.text_input(
                             "当前吞吐单价 (元/kWh)",
-                            value=f"运行后自动标定（参考值 {ref_thr:.3f}）",
+                            value=f"运行后标定（参考 {ref_thr:.3f}）",
                             disabled=True,
                             key=f"cfg_lambda_disp_dod_pending_{chemistry}",
-                            help="DoD 感知口径需先运行参考调度提取典型充放电深度，点击「🚀 运行仿真」后自动更新",
+                            help="运行参考调度后按 DoD 自动标定",
                         )
             shortfall_penalty = st.slider(
                 "可避免缺口罚金 (元/kWh)",
@@ -1289,18 +1658,16 @@ def sidebar() -> dict[str, Any]:
                 15.0,
                 step=1.0,
                 key="cfg_shortfall_penalty",
-                help="评估层可靠性成本，仅惩罚可避免缺口，不进入 MILP 硬约束决策",
+                help="仅在评估层计罚可避免缺口，不松弛 MILP 硬约束",
             )
             include_oracle = st.checkbox(
-                "同步运行 B5 完美信息 Oracle",
+                "包含 B5 Oracle 对照",
                 key="cfg_include_oracle",
-                help="开启后将额外求解全知上界对照，运行耗时略增",
+                help="额外求解完美信息上界",
             )
             seed = st.number_input("随机种子", min_value=0, max_value=99999, step=1, key="cfg_seed")
 
-        st.divider()
-        run = st.button("🚀 运行仿真", type="primary", width="stretch")
-        st.caption("在线建议 ≤ 30 辆（约 3–8 秒）；更大规模批量实验请用 CLI 离线运行。")
+        run = st.button("运行仿真", type="primary", width="stretch")
 
     return {
         "source": source,
@@ -1338,28 +1705,34 @@ def main() -> None:
     should_run = bool(params["run"] or st.session_state.pop("v2g_pending_run", False))
     run_data: dict[str, Any] | None = st.session_state.get("v2g_run")
 
-    _render_hero(run_data)
+    primary_for_masthead = None
+    if run_data is not None:
+        r_map = run_data["results"]
+        ds = run_data["params"]["strategy"]
+        if ds not in r_map:
+            ds = "robust" if "robust" in r_map else next(iter(r_map))
+        primary_for_masthead = r_map[ds]
+
+    _render_masthead(run_data, primary_for_masthead)
 
     if should_run:
         try:
-            with st.status("正在执行 V2G 闭环优化仿真……", expanded=True) as status:
-                pbar = st.progress(0.0, text="初始化仿真环境……")
+            with st.status("正在求解闭环调度……", expanded=True) as status:
+                pbar = st.progress(0.0, text="初始化")
                 run_data = _run_scenario(params, status_box=status, progress_bar=pbar)
                 st.session_state["v2g_run"] = run_data
                 st.session_state.pop("v2g_pareto", None)
-                status.update(label="仿真完成，已更新全部可视化视图", state="complete", expanded=False)
+                status.update(label="求解完成", state="complete", expanded=False)
             st.rerun()
         except Exception as exc:  # pragma: no cover - UI 保护
-            st.error(f"仿真运行失败：{exc}")
+            st.error(f"仿真失败：{exc}")
 
-    # 参数变更未重跑提醒
+    # 参数变更提醒
     if run_data is not None:
-        current_cmp = _params_comparable(params)
-        saved_cmp = _params_comparable(run_data["params"])
-        if current_cmp != saved_cmp:
+        if _params_comparable(params) != _params_comparable(run_data["params"]):
             st.markdown(
                 '<div class="v2g-stale-banner">'
-                "⚠️ 左侧参数已修改，当前页面展示的仍是上一次仿真结果。请点击左侧「🚀 运行仿真」刷新。"
+                "左侧参数已修改，当前展示为上次运行结果；点击「运行仿真」刷新。"
                 "</div>",
                 unsafe_allow_html=True,
             )
@@ -1369,64 +1742,62 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # 未运行前：提供预设场景引导 + 实时电价与参数预览
+    # 未运行态
     # ------------------------------------------------------------------
     if run_data is None:
         with tab_overview:
-            st.markdown("#### 快速体验：一键运行典型场景")
-            st.caption("选择一个场景，系统会自动填入参数并完成求解；也可在左侧自定义后点击「运行仿真」。")
+            st.markdown('<div class="v2g-kicker">预设情景</div>', unsafe_allow_html=True)
             presets = [
                 {
                     "key": "preset_gd_default",
-                    "tone": "teal",
-                    "badge": "基础对照",
-                    "title": "广东默认情景",
-                    "desc": "按广东分时电价，看车队靠低价时段充电能省多少，同时是否影响用户按时用车。",
-                    "meta": "20 辆 LFP · 广东分时价 · 无调峰补贴",
-                    "button": "▶ 立即运行：广东默认情景",
+                    "idx": "01",
+                    "tag": "BASELINE",
+                    "title": "广东基准情景",
+                    "desc": "无调峰补贴，核验分时电价下的成本与达标率基线。",
+                    "meta": "20 辆 LFP · gd_2026 · 调峰 0 元/kW/日",
+                    "button": "运行广东基准",
                     "overrides": {"cfg_peak_incentive": 0.0, "cfg_chemistry": "LFP"},
                 },
                 {
                     "key": "preset_gd_peak",
-                    "tone": "amber",
-                    "badge": "电网价值",
+                    "idx": "02",
+                    "tag": "PEAK SHAVING",
                     "title": "调峰补偿情景",
-                    "desc": "假设电网给削峰补贴，看车队参与后能把高峰负荷压低多少、多赚多少。",
-                    "meta": "20 辆 LFP · 广东分时价 · 调峰 2 元/kW/日",
-                    "button": "▶ 立即运行：调峰补偿情景",
+                    "desc": "开启 2 元/kW/日 合成调峰结算，检验削峰与净增收。",
+                    "meta": "20 辆 LFP · gd_2026 · 调峰 2 元/kW/日",
+                    "button": "运行调峰补偿",
                     "overrides": {"cfg_peak_incentive": 2.0, "cfg_chemistry": "LFP"},
                 },
                 {
                     "key": "preset_nmc",
-                    "tone": "blue",
-                    "badge": "电池健康",
-                    "title": "NMC 电池对比",
-                    "desc": "换成更不耐循环的三元电池，看系统如何为保护电池而少放电。",
-                    "meta": "20 辆 NMC · 广东分时价 · 无调峰补贴",
-                    "button": "▶ 立即运行：NMC 对比",
+                    "idx": "03",
+                    "tag": "DEGRADATION",
+                    "title": "NMC 退化对照",
+                    "desc": "切换三元电池高折旧参数，观察寿命约束对放电的抑制。",
+                    "meta": "20 辆 NMC · gd_2026 · 调峰 0 元/kW/日",
+                    "button": "运行 NMC 对照",
                     "overrides": {"cfg_peak_incentive": 0.0, "cfg_chemistry": "NMC"},
                 },
             ]
-            preset_cards_html = "".join(
-                f'<div class="v2g-preset-card v2g-preset-{item["tone"]}">'
-                f'<div>'
-                f'<span class="v2g-preset-badge v2g-badge-{item["tone"]}">{item["badge"]}</span>'
-                f'<div class="v2g-card-title">{item["title"]}</div>'
-                f'<div class="v2g-step-desc">{item["desc"]}</div>'
-                f'</div>'
-                f'<div class="v2g-preset-meta">{item["meta"]}</div>'
-                f'</div>'
-                for item in presets
-            )
-            st.markdown(
-                f'<div class="v2g-preset-grid">{preset_cards_html}</div>',
-                unsafe_allow_html=True,
-            )
-            for col, item in zip(st.columns(3), presets):
+            for idx, (col, item) in enumerate(zip(st.columns(3), presets)):
                 with col:
+                    st.markdown(
+                        f'<div class="v2g-preset-card">'
+                        f'<div>'
+                        f'<div class="v2g-preset-head">'
+                        f'<span class="v2g-preset-idx">{item["idx"]}</span>'
+                        f'<span class="v2g-preset-tag">{item["tag"]}</span>'
+                        f'</div>'
+                        f'<div class="v2g-preset-title">{item["title"]}</div>'
+                        f'<p class="v2g-preset-desc">{item["desc"]}</p>'
+                        f'</div>'
+                        f'<div class="v2g-preset-meta">{item["meta"]}</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
                     st.button(
                         item["button"],
-                        type="primary",
+                        type="primary" if idx == 0 else "secondary",
                         width="stretch",
                         key=item["key"],
                         on_click=_apply_preset,
@@ -1441,31 +1812,26 @@ def main() -> None:
                             },
                         ),
                     )
-
-            st.markdown('<div class="v2g-section-spacer"></div>', unsafe_allow_html=True)
-            with st.expander("🧭 查看系统四步闭环工作原理（感知 → 标定 → 决策 → 评估）", expanded=False):
-                steps_info = [
-                    ("STEP 01", "感知用车需求", "收集每辆车上报的离网时间、期望电量和是否愿意参与放电。"),
-                    ("STEP 02", "估算电池折旧与风险", "根据典型充放电深度估算电池损耗成本，并为用户提前离网预留缓冲时间。"),
-                    ("STEP 03", "滚动优化充放电", "用 MILP 求解每辆车的充放电功率，并随新信息每小时滚动重算（MPC）。"),
-                    ("STEP 04", "多目标评估", "统一结算电费、电池损耗和缺电罚金，并给出收益与寿命的 Pareto 权衡。"),
-                ]
-                cards_html = "".join(
-                    f'<div class="v2g-step-card">'
-                    f'<span class="v2g-step-num">{num}</span>'
-                    f'<div class="v2g-step-title">{title}</div>'
-                    f'<div class="v2g-step-desc">{desc}</div>'
-                    f"</div>"
-                    for num, title, desc in steps_info
-                )
-                st.markdown(
-                    f'<div class="v2g-step-grid">{cards_html}</div>',
-                    unsafe_allow_html=True,
-                )
+            base_tariff = load_tariff(params["tariff"])
+            base_sp = price_spread(base_tariff)
+            st.markdown(
+                f'<div class="v2g-section-bar">'
+                f'<span class="v2g-kicker" style="margin:0;">当前电价基线（{base_tariff.name}）</span>'
+                f'<span class="v2g-section-meta">'
+                f'谷 {base_sp["charge_min"]:.3f} · 峰 {base_sp["charge_max"]:.3f} · '
+                f'峰谷差 {base_sp["max_charge_spread"]:.3f} 元/kWh'
+                f'</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            st.plotly_chart(
+                tariff_figure(base_tariff, start_hour=0),
+                width="stretch",
+                config={"displayModeBar": False},
+                key="welcome_tariff_preview",
+            )
 
         with tab_scenario:
-            st.subheader("电价与电池参数实时预览")
-            st.caption("运行仿真前可先预览左侧所选电价曲线与电池化学参数；若选择北京数据源，电价将在运行时由订单推导。")
             preview_tariff = load_tariff(params["tariff"])
             preview_battery = reload_config_with_overrides(
                 APP_CONFIG,
@@ -1480,34 +1846,36 @@ def main() -> None:
             mc[2].metric("充电峰谷差 (元/kWh)", f"{sp['max_charge_spread']:.3f}")
             mc[3].metric("最大套利差 (元/kWh)", f"{sp['max_arbitrage_spread']:.3f}")
             mc[4].metric("参考吞吐成本 (元/kWh)", f"{preview_battery.lambda_thr_ref():.3f}")
-            st.plotly_chart(tariff_figure(preview_tariff, start_hour=0), width="stretch", key="preview_price_chart")
+            st.plotly_chart(tariff_figure(preview_tariff, start_hour=0), width="stretch", config={"displayModeBar": False}, key="preview_price_chart")
             c_left, c_right = st.columns(2)
             with c_left:
-                st.markdown("**逐时电价表**")
+                st.markdown('<div class="v2g-kicker">逐时电价表</div>', unsafe_allow_html=True)
                 st.dataframe(pd.DataFrame(preview_tariff.table(start_hour=0)), width="stretch", hide_index=True, key="preview_price_table")
             with c_right:
-                st.markdown("**电池与退化参数表**")
+                st.markdown('<div class="v2g-kicker">电池与退化参数</div>', unsafe_allow_html=True)
                 st.dataframe(pd.DataFrame(preview_battery.table()), width="stretch", hide_index=True, key="preview_battery_table")
             _render_battery_profile_section("preview_scenario")
 
         with tab_dispatch:
-            st.info("请先在「总览」选择预设场景，或在左侧配置参数后点击「🚀 运行仿真」，此处将展示多策略净负荷叠加图、成本构成拆解与 SOC 热力图。")
+            st.markdown('<div class="v2g-empty-note">尚未运行仿真。</div>', unsafe_allow_html=True)
 
         with tab_vehicle:
-            st.info("请先运行仿真，此处将展示单车 SOC 轨迹、可达性下限包络、到达/离网关键时刻与逐时充放电功率。")
+            st.markdown('<div class="v2g-empty-note">尚未运行仿真。</div>', unsafe_allow_html=True)
 
         with tab_pareto:
-            st.info("请先运行仿真构建车队与退化标定，随后可在此一键求解收益—电池健康 Pareto 前沿并联动查看任意非支配解的调度计划。")
+            st.markdown('<div class="v2g-empty-note">尚未运行仿真。</div>', unsafe_allow_html=True)
 
         with tab_data:
-            st.subheader("数据来源与许可说明")
+            st.markdown('<div class="v2g-kicker">数据来源与许可</div>', unsafe_allow_html=True)
             st.markdown(
                 """
-                - **合成车队（默认）**：本项目确定性生成中国通勤场景，用于离线演示与方法验证（CC BY 4.0）。
-                - **ElaadNL**：荷兰 a.s.r. 办公停车场 55,379 条公开真实会话，CC BY-NC-SA 4.0，仅限非商业研究。
-                - **ACN-Data**：Caltech / JPL 真实会话，仅限教育/研究用途，需注册 token，原始数据不再分发。
-                - **北京公共充电订单**：2025-01/07 公共充电交易数据（本地加载，原始数据不入库）。
-                - **长安 300EV 实车电池工况**：120.35 万行实车采样聚合统计，CC BY-NC-ND 4.0，用于校验浅循环退化方向。
+                | 数据源 | 范围 | 许可 |
+                |---|---|---|
+                | 合成车队 | 中国通勤场景（默认离线） | CC BY 4.0 |
+                | ElaadNL | 荷兰办公停车场 55,379 条真实会话 | CC BY-NC-SA 4.0 |
+                | ACN-Data | Caltech / JPL 真实会话（需 Token） | 仅教育/研究，不再分发 |
+                | 北京公共充电 | 2025-01/07 交易订单（本地） | 原始数据不入库 |
+                | 长安 300EV | 120.35 万行实车工况聚合统计 | CC BY-NC-ND 4.0 |
                 """
             )
             _render_battery_profile_section("preview_data")
@@ -1515,7 +1883,7 @@ def main() -> None:
         return
 
     # ------------------------------------------------------------------
-    # 已运行状态：渲染 6 个完整页签
+    # 已运行态
     # ------------------------------------------------------------------
     fleet: FleetDay = run_data["fleet"]
     results: dict[str, SimulationResult] = run_data["results"]
@@ -1531,21 +1899,16 @@ def main() -> None:
     # Tab 1: 总览
     with tab_overview:
         _render_kpi_cards(primary_result)
-        st.markdown("##### 站点功率调度与分时电价全景")
-        valley_note = (
-            "浅青背景为谷时电价区间"
-            if has_valley_periods(primary_result.steps["充电价 元/kWh"].to_numpy(dtype=float))
-            else "当前电价无峰谷差"
+        st.plotly_chart(
+            dispatch_figure(primary_result, fleet),
+            width="stretch",
+            config={"displayModeBar": False},
+            key="overview_dispatch",
         )
-        st.caption(
-            f"当前主策略：{primary_result.label} ｜ 数据源：{source_label} ｜ "
-            f"变压器上限：{fleet.site_limit_kw:.0f} kW ｜ {valley_note}"
-        )
-        st.plotly_chart(dispatch_figure(primary_result, fleet), width="stretch", key="overview_dispatch")
 
-        col1, col2 = st.columns([1.25, 1.0])
+        col1, col2 = st.columns([1.15, 1.0])
         with col1:
-            st.markdown("**场景溯源与口径**")
+            st.markdown('<div class="v2g-kicker">场景溯源与口径</div>', unsafe_allow_html=True)
             st.dataframe(
                 _provenance_table(fleet, primary_result),
                 width="stretch",
@@ -1554,29 +1917,29 @@ def main() -> None:
                 key="overview_provenance",
             )
         with col2:
-            st.markdown("**核心风控与折旧口径**")
+            st.markdown('<div class="v2g-kicker">折旧与风控参数</div>', unsafe_allow_html=True)
             dod_text = f"{calibration.dod_median * 100:.1f}%" if calibration.dod_median is not None else "无有效循环"
-            st.markdown(
-                f"""
-                <div class="v2g-card">
-                    <div class="v2g-card-title">电池折旧与防早走参数</div>
-                    <p style="margin:0.25rem 0;font-size:0.88rem;color:#334155;">
-                        • 典型充放电深度：<b>{dod_text}</b>（越浅，电池损耗越小）<br/>
-                        • 电池折旧单价：<b>{calibration.lambda_thr:.3f} 元/kWh</b>（约为基准值的 <b>{calibration.ratio:.1f}</b> 倍）<br/>
-                        • 防早走缓冲：提前 <b>{run_data['buffer_steps'] * 15} 分钟</b> 备足电量，保障率 <b>{run_data['params']['coverage']:.0%}</b><br/>
-                        • 缺电罚金：每缺 1 kWh 计 <b>{run_data['opt_config'].shortfall_penalty:.1f} 元</b>（仅罚可避免部分）
-                    </p>
-                </div>
-                """,
-                unsafe_allow_html=True,
+            cal_df = pd.DataFrame(
+                [
+                    {"项目": "DoD 中位数", "取值 / 说明": dod_text},
+                    {"项目": "折旧 λ_thr", "取值 / 说明": f"{calibration.lambda_thr:.3f} 元/kWh（{calibration.ratio:.2f}× 基准）"},
+                    {"项目": "防早走缓冲", "取值 / 说明": f"{run_data['buffer_steps'] * 15} min（保障率 {run_data['params']['coverage']:.0%}）"},
+                    {"项目": "缺口罚金", "取值 / 说明": f"{run_data['opt_config'].shortfall_penalty:.1f} 元/kWh（仅罚可避免缺口）"},
+                ]
+            )
+            st.dataframe(
+                cal_df,
+                width="stretch",
+                hide_index=True,
+                column_config=PROVENANCE_COLUMN_CONFIG,
+                key="overview_cal_table",
             )
             if calibration.note:
-                st.caption(f"标定说明：{calibration.note}")
+                st.caption(calibration.note)
             if run_data["params"]["source"] != "synthetic":
-                st.caption("注：真实数据当前使用同一车队做样本内标定；正式统计结论需按日期/用户切分训练与测试集。")
+                st.caption("真实数据当前为样本内标定；正式结论需按日期切分训练与测试。")
 
-            # 简明策略核心对比快览
-            st.markdown("**本轮策略速览**")
+            st.markdown('<div class="v2g-kicker" style="margin-top:0.6rem;">本轮策略速览</div>', unsafe_allow_html=True)
             quick_df = format_suite_summary(results)[
                 ["策略", "净成本(元)", "较V1G节省(元)", "削峰(%)", "达标率(%)"]
             ]
@@ -1590,7 +1953,6 @@ def main() -> None:
 
     # Tab 2: 场景与电价
     with tab_scenario:
-        st.subheader("分时电价与电池退化参数")
         tariff = run_data["tariff"]
         tariff_info = run_data.get("tariff_info") or {}
         start_hour = int(tariff_info.get("day_start_hour", fleet.metadata.get("day_start_hour", 0)))
@@ -1603,21 +1965,20 @@ def main() -> None:
         mc[3].metric("最大套利差 (元/kWh)", f"{sp['max_arbitrage_spread']:.3f}", help="最高放电价 - 最低充电价")
         mc[4].metric("谷时阈值 (元/kWh)", f"{tariff.valley_threshold:.3f}", help="充电价 40% 分位数")
 
-        st.caption(f"来源：{tariff.source} ｜ 有效期：{tariff.valid_to} ｜ 备注：{tariff.note}")
+        st.caption(f"来源：{tariff.source} ｜ 有效期：{tariff.valid_to}")
         if tariff_info:
             st.caption(
-                f"北京订单推导：{tariff_info.get('rows_used', 0):,} 条订单，"
-                f"{tariff_info.get('kwh_used', 0):,.0f} kWh，"
-                f"平均充电价 {tariff_info.get('avg_charge_cny_per_kwh', 0):.3f} 元/kWh；"
-                f"放电价 = {tariff_info.get('feedin_ratio', 0):.2f} × 电价（合成）；"
-                f"{tariff_info.get('hours_filled', 0)} 个小时由插值补齐。"
+                f"北京订单推导：{tariff_info.get('rows_used', 0):,} 单 / "
+                f"{tariff_info.get('kwh_used', 0):,.0f} kWh / "
+                f"均价 {tariff_info.get('avg_charge_cny_per_kwh', 0):.3f} 元/kWh；"
+                f"放电价 = {tariff_info.get('feedin_ratio', 0):.2f} × 电价（合成）。"
             )
 
-        st.plotly_chart(tariff_figure(tariff, start_hour=start_hour), width="stretch", key="scenario_price_chart")
+        st.plotly_chart(tariff_figure(tariff, start_hour=start_hour), width="stretch", config={"displayModeBar": False}, key="scenario_price_chart")
 
         col_l, col_r = st.columns(2)
         with col_l:
-            st.markdown("**逐时电价表**")
+            st.markdown('<div class="v2g-kicker">逐时电价表</div>', unsafe_allow_html=True)
             st.dataframe(
                 pd.DataFrame(tariff.table(start_hour=start_hour)),
                 width="stretch",
@@ -1625,22 +1986,18 @@ def main() -> None:
                 key="scenario_price_table",
             )
         with col_r:
-            st.markdown("**电池与退化参数表**")
+            st.markdown('<div class="v2g-kicker">电池与退化参数</div>', unsafe_allow_html=True)
             st.dataframe(
                 pd.DataFrame(battery.table()),
                 width="stretch",
                 hide_index=True,
                 key="scenario_battery_table",
             )
-        st.info(
-            "多目标设置：闭环仿真使用 f1 + f2 单目标加权；「Pareto 前沿」页签使用 ε-约束扫描运行净成本与电池退化权衡。"
-            "物理削峰与套利收益分开报告，调峰容量结算默认 0，打开后单列标注。"
-        )
         _render_battery_profile_section("scenario")
 
     # Tab 3: 调度结果
     with tab_dispatch:
-        st.subheader("多策略全景对比")
+        st.markdown('<div class="v2g-kicker">多策略指标对比</div>', unsafe_allow_html=True)
         st.dataframe(
             format_suite_summary(results),
             width="stretch",
@@ -1651,24 +2008,25 @@ def main() -> None:
 
         cmp_l, cmp_r = st.columns([1.25, 1.0])
         with cmp_l:
-            st.markdown("**站点净负荷曲线叠加对比**")
+            st.markdown('<div class="v2g-kicker">站点净负荷叠加对比</div>', unsafe_allow_html=True)
             st.plotly_chart(
                 strategy_load_comparison_figure(results, fleet),
                 width="stretch",
+                config={"displayModeBar": False},
                 key="dispatch_load_compare",
             )
         with cmp_r:
-            st.markdown("**车队净成本构成拆解**")
+            st.markdown('<div class="v2g-kicker">净成本构成拆解</div>', unsafe_allow_html=True)
             st.plotly_chart(
                 cost_breakdown_figure(results),
                 width="stretch",
+                config={"displayModeBar": False},
                 key="dispatch_cost_breakdown",
             )
 
         st.divider()
-        st.subheader("单策略详细调度剖析")
         selected = st.selectbox(
-            "选择要剖析的策略",
+            "策略明细",
             list(results.keys()),
             format_func=lambda x: STRATEGY_LABELS.get(x, x),
             index=list(results.keys()).index(default_strategy),
@@ -1676,24 +2034,22 @@ def main() -> None:
         )
         result = results[selected]
         _render_kpi_cards(result)
-        st.plotly_chart(dispatch_figure(result, fleet), width="stretch", key="dispatch_main_chart")
+        st.plotly_chart(dispatch_figure(result, fleet), width="stretch", config={"displayModeBar": False}, key="dispatch_main_chart")
 
-        st.markdown("**车队在桩 SOC 热力图**")
-        st.caption("空白区域表示该车辆尚未到达或已实际离网，仅对在桩时段着色。")
-        st.plotly_chart(soc_heatmap(result, fleet), width="stretch", key="dispatch_soc_heatmap")
+        st.markdown('<div class="v2g-kicker">在桩 SOC 热力图</div>', unsafe_allow_html=True)
+        st.plotly_chart(soc_heatmap(result, fleet), width="stretch", config={"displayModeBar": False}, key="dispatch_soc_heatmap")
 
-        with st.expander("查看逐时明细表（96 时步）"):
+        with st.expander("逐时明细（96 时步）"):
             st.dataframe(result.steps, width="stretch", hide_index=True, key="dispatch_steps_table")
-        with st.expander("查看车辆明细表"):
+        with st.expander("车辆明细"):
             st.dataframe(result.vehicles, width="stretch", hide_index=True, key="dispatch_vehicles_table")
 
     # Tab 4: 单车分析
     with tab_vehicle:
-        st.subheader("单车 SOC 轨迹、可达性包络与充放电行为")
-        ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.6, 1.0])
+        ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.7, 1.0])
         with ctrl1:
             selected = st.selectbox(
-                "查看策略",
+                "策略",
                 list(results.keys()),
                 format_func=lambda x: STRATEGY_LABELS.get(x, x),
                 index=list(results.keys()).index(default_strategy),
@@ -1704,7 +2060,8 @@ def main() -> None:
         veh_rows = result.vehicles.set_index("车辆")
 
         with ctrl3:
-            only_issue = st.checkbox("仅看提前离网 / 有缺口车辆", value=False, key="vehicle_only_issue")
+            st.markdown("<div style='height:1.65rem;'></div>", unsafe_allow_html=True)
+            only_issue = st.checkbox("仅看早走 / 有缺口", value=False, key="vehicle_only_issue")
 
         candidate_ids = list(result.vehicle_ids)
         if only_issue:
@@ -1717,7 +2074,7 @@ def main() -> None:
             if filtered:
                 candidate_ids = filtered
             else:
-                st.success("当前策略下无提前离网或未达标车辆，已展示全部车辆。")
+                st.caption("当前策略无提前离网或未达标车辆。")
 
         def _veh_label(vid: str) -> str:
             v = veh_map[vid]
@@ -1728,17 +2085,14 @@ def main() -> None:
             elif v.departure_actual_step > v.departure_declared_step:
                 tags.append("延后离网")
             sf = float(r["缺口 kWh"])
-            if sf > 1e-3:
-                tags.append(f"⚠️ 缺口 {sf:.1f} kWh")
-            else:
-                tags.append("✓ 达标")
+            tags.append(f"缺口 {sf:.1f} kWh" if sf > 1e-3 else "达标")
             dis = float(r["放电量 kWh"])
             if dis > 0.1:
                 tags.append(f"放电 {dis:.1f} kWh")
-            return f"{vid} · " + " ｜ ".join(tags)
+            return f"{vid} · " + " / ".join(tags)
 
         with ctrl2:
-            vid = st.selectbox("选择车辆", candidate_ids, format_func=_veh_label, key="vehicle_id")
+            vid = st.selectbox("车辆", candidate_ids, format_func=_veh_label, key="vehicle_id")
 
         v = veh_map[vid]
         row = veh_rows.loc[vid]
@@ -1746,23 +2100,23 @@ def main() -> None:
         arr_t = step_to_clock(v.arrival_step, fleet.dt_h, start_hour)
         dec_t = step_to_clock(v.departure_declared_step, fleet.dt_h, start_hour)
         act_t = step_to_clock(v.departure_actual_step, fleet.dt_h, start_hour)
-        v2g_cap = "可双向 V2G" if (v.willing and v.bidirectional) else ("仅单向充电" if not v.bidirectional else "用户未参与 V2G")
+        v2g_cap = "双向 V2G" if (v.willing and v.bidirectional) else ("单向桩" if not v.bidirectional else "未授权放电")
 
-        st.markdown(
-            f"""
-            <div class="v2g-veh-strip">
-                <span>🚗 车辆：<b>{vid}</b></span>
-                <span>🔋 容量：<b>{v.capacity_kwh:.1f} kWh</b></span>
-                <span>🕒 到达：<b>{arr_t}</b></span>
-                <span>📋 声明离网：<b>{dec_t}</b></span>
-                <span>🏁 实际离网：<b>{act_t}</b></span>
-                <span>⚡ 权限：<b>{v2g_cap}</b></span>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        veh_cells = [
+            ("车辆编号", vid),
+            ("电池容量", f"{v.capacity_kwh:.1f} kWh"),
+            ("到达时刻", arr_t),
+            ("声明离网", dec_t),
+            ("实际离网", act_t),
+            ("充放权限", v2g_cap),
+        ]
+        strip_html = "".join(
+            f'<div><div class="v2g-veh-cell-k">{k}</div><div class="v2g-veh-cell-v">{val}</div></div>'
+            for k, val in veh_cells
         )
+        st.markdown(f'<div class="v2g-veh-strip">{strip_html}</div>', unsafe_allow_html=True)
 
-        st.plotly_chart(vehicle_figure(result, fleet, vid, battery), width="stretch", key="vehicle_chart")
+        st.plotly_chart(vehicle_figure(result, fleet, vid, battery), width="stretch", config={"displayModeBar": False}, key="vehicle_chart")
 
         vr1 = st.columns(3)
         vr1[0].metric("最终 SOC", f"{row['最终 SOC'] * 100:.1f} %", delta=f"目标 {v.soc_req_actual * 100:.1f}%", delta_color="off")
@@ -1775,11 +2129,6 @@ def main() -> None:
 
     # Tab 5: Pareto 前沿
     with tab_pareto:
-        st.subheader("收益—电池健康多目标 Pareto 前沿")
-        st.caption(
-            "ε-约束法在电池退化成本 f2 的理想点到最劣点间扫描，最小化运行净成本 f1。"
-            "Pareto 固定使用当前运行的鲁棒离网缓冲与校准 λ_thr；所有点共享同一车队实例。"
-        )
         pc1, pc2, pc3 = st.columns([1.4, 1.4, 1.0])
         with pc1:
             n_points = st.slider("Pareto 扫描点数", 4, 8, 6, key="pareto_points_slider")
@@ -1787,17 +2136,17 @@ def main() -> None:
             pareto_mode = st.selectbox(
                 "求解方法",
                 ["epsilon", "both"],
-                format_func=lambda x: "ε-约束（推荐，速度快）" if x == "epsilon" else "ε-约束 + 归一化加权和对照",
+                format_func=lambda x: "ε-约束（推荐）" if x == "epsilon" else "ε-约束 + 加权和对照",
                 key="pareto_method_select",
             )
         with pc3:
             st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
-            calc_pareto = st.button("📈 计算 Pareto 前沿", type="primary", width="stretch")
+            calc_pareto = st.button("计算 Pareto 前沿", type="primary", width="stretch")
 
         if calc_pareto:
             try:
                 methods = ("epsilon",) if pareto_mode == "epsilon" else ("epsilon", "weighted")
-                with st.spinner("正在求解 payoff table 与 Pareto 非支配前沿……"):
+                with st.spinner("正在求解 Pareto 前沿……"):
                     pr = pareto_front(
                         fleet,
                         battery,
@@ -1821,16 +2170,17 @@ def main() -> None:
             )
             default_idx = point_ids.index(knee_pid) if knee_pid in point_ids else 0
             point_id = st.selectbox(
-                "选择非支配解（联动预览下方日前调度曲线）",
+                "选择非支配解",
                 point_ids,
                 index=default_idx,
-                format_func=lambda pid: f"解 #{pid}（⭐ 推荐膝点）" if pid == knee_pid else f"解 #{pid}",
+                format_func=lambda pid: f"解 #{pid}（膝点）" if pid == knee_pid else f"解 #{pid}",
                 key="pareto_point",
             )
 
             st.plotly_chart(
                 pareto_figure(pr, selected_point_id=point_id),
                 width="stretch",
+                config={"displayModeBar": False},
                 key="pareto_chart",
             )
 
@@ -1839,28 +2189,27 @@ def main() -> None:
             cols[0].metric("运行净成本 f1", f"{row['f1_cny']:.1f} 元/日")
             cols[1].metric("电池退化 f2", f"{row['f2_cny']:.1f} 元/日")
             cols[2].metric("车队总 EFC", f"{row['efc_total']:.2f}")
-            cols[3].metric("站点峰值功率", f"{row['peak_import_kw']:.1f} kW")
+            cols[3].metric("站点峰值", f"{row['peak_import_kw']:.1f} kW")
             cols[4].metric("计划缺口", f"{row['shortfall_kwh']:.2f} kWh")
 
             if int(point_id) in pr.schedules:
-                st.markdown(f"**解 #{point_id} 日前计划充放电与站点净负荷预览**")
+                st.markdown(f'<div class="v2g-kicker" style="margin-top:0.85rem;">解 #{point_id} 日前计划调度</div>', unsafe_allow_html=True)
                 st.plotly_chart(
                     pareto_schedule_figure(pr.schedules[int(point_id)], fleet, int(point_id)),
                     width="stretch",
+                    config={"displayModeBar": False},
                     key="pareto_schedule_chart",
                 )
 
-            st.markdown("**非支配解明细表**")
+            st.markdown('<div class="v2g-kicker">非支配解明细</div>', unsafe_allow_html=True)
             st.dataframe(format_pareto_table(pr), width="stretch", hide_index=True, key="pareto_points_table")
-            st.caption(
-                "注：Pareto 点为日前全时域静态解（口径含计划缺口），用于展示成本与健康权衡；滚动闭环实际执行表现见「调度结果」。"
-            )
+            st.caption("口径：日前全时域静态解（固定使用本轮鲁棒缓冲与标定 λ_thr）。")
         else:
-            st.info("点击上方「📈 计算 Pareto 前沿」按钮即可求解。20–30 辆车约需 4–10 秒。")
+            st.markdown('<div class="v2g-empty-note">尚未计算 Pareto 前沿（固定使用本轮鲁棒缓冲与标定 λ_thr）。</div>', unsafe_allow_html=True)
 
     # Tab 6: 数据与假设
     with tab_data:
-        st.subheader("数据溯源、建模边界与结果导出")
+        st.markdown('<div class="v2g-kicker">场景溯源</div>', unsafe_allow_html=True)
         st.dataframe(
             _provenance_table(fleet, primary_result),
             width="stretch",
@@ -1871,28 +2220,28 @@ def main() -> None:
 
         c_truth, c_limits = st.columns(2)
         with c_truth:
-            st.markdown("**字段真实性与来源**")
+            st.markdown('<div class="v2g-kicker">字段真实性</div>', unsafe_allow_html=True)
             st.markdown(
                 """
-                | 字段 | 来源 | 说明 |
+                | 字段 | 来源 | 口径 |
                 |---|---|---|
-                | 到达/离开时间 | 真实/派生 | ACN 或 ElaadNL 会话；无申报时构造声明离网 |
-                | 期望 SOC | 真实/派生/合成 | ACN kWhRequested；ElaadNL/北京由交付电量派生 |
-                | 到达 SOC | 合成 | Beta(2.0, 2.5) 截断，外部公开数据均缺失 |
-                | 电池容量 | 合成/部分真实 | ElaadNL 仅 6.9% 非空，其余按车型分布采样 |
-                | 参与意愿/双向桩 | 合成 | Bernoulli 采样，支持左侧参数敏感性分析 |
-                | 基础负荷 | 合成 | 缺少建筑负荷表计，按车队规模比例缩放 |
-                | 电价 | 真实/近似/推导 | 广东 2026 公告；江苏近似；美国合成；北京订单推导 |
+                | 到达/离网时间 | 真实 / 派生 | ACN / ElaadNL / 北京订单；无申报时构造声明离网 |
+                | 期望 SOC | 真实 / 派生 / 合成 | ACN 请求量；ElaadNL 与北京由交付电量派生 |
+                | 到达 SOC | 合成 | Beta(2.0, 2.5) 截断 |
+                | 电池容量 | 合成 / 部分真实 | ElaadNL 仅 6.9% 非空 |
+                | 参与意愿 / 双向桩 | 合成 | Bernoulli 采样 |
+                | 基础负荷 | 合成 | 按车队规模比例缩放 |
+                | 电价 | 真实 / 近似 / 推导 | 广东公告；江苏近似；美国合成；北京订单加权 |
                 """
             )
         with c_limits:
-            st.markdown("**模型局限与适用边界**")
+            st.markdown('<div class="v2g-kicker">模型边界</div>', unsafe_allow_html=True)
             st.markdown(
                 """
-                - **不确定性处理**：离网时间采用分位数鲁棒缓冲；需求偏差默认关闭，可在离线实验中开启敏感性扫描。
-                - **电池退化代理**：优化层采用 DoD 感知的线性吞吐单价，评估层用雨流计数 + 日历老化校核；用于策略排序，不预测绝对 SOH。
-                - **电网与市场边界**：按计量点净进口/净出口结算并施加变压器软约束；未建模配网三相潮流与辅助服务市场出清。
-                - **调峰容量结算**：默认 0（关闭）；打开后仅用于机制展示，不构成真实签约收益。
+                - 离网时间不确定性用分位数鲁棒处理；需求偏差默认关闭。
+                - 优化层用 DoD 标定的线性吞吐代理，评估层雨流 + 日历老化校核，不预测绝对 SOH。
+                - 按计量点净进口/出口结算并施压变压器软约束，不含配网三相潮流。
+                - 调峰容量结算默认 0，开启后为合成情景，不构成真实签约收益。
                 """
             )
 
@@ -1900,9 +2249,9 @@ def main() -> None:
         _render_glossary("data")
 
         st.divider()
-        st.markdown("#### 📥 实验数据导出")
+        st.markdown('<div class="v2g-kicker">数据导出</div>', unsafe_allow_html=True)
         selected = st.selectbox(
-            "选择导出策略",
+            "导出策略",
             list(results.keys()),
             format_func=lambda x: STRATEGY_LABELS.get(x, x),
             index=list(results.keys()).index(default_strategy),
@@ -1911,21 +2260,21 @@ def main() -> None:
         exp_result = results[selected]
         e1, e2, e3, e4 = st.columns(4)
         e1.download_button(
-            "下载逐时调度 CSV",
+            "逐时调度 CSV",
             exp_result.steps.to_csv(index=False).encode("utf-8-sig"),
             file_name=f"dispatch_{selected}.csv",
             mime="text/csv",
             width="stretch",
         )
         e2.download_button(
-            "下载车辆明细 CSV",
+            "车辆明细 CSV",
             exp_result.vehicles.to_csv(index=False).encode("utf-8-sig"),
             file_name=f"vehicles_{selected}.csv",
             mime="text/csv",
             width="stretch",
         )
         e3.download_button(
-            "下载策略汇总 CSV",
+            "策略汇总 CSV",
             suite_summary(results).to_csv(index=False).encode("utf-8-sig"),
             file_name="strategy_summary.csv",
             mime="text/csv",
@@ -1940,7 +2289,7 @@ def main() -> None:
             "dod_median": calibration.dod_median,
         }
         e4.download_button(
-            "下载场景配置 JSON",
+            "场景配置 JSON",
             json.dumps(config_snapshot, ensure_ascii=False, indent=2).encode("utf-8"),
             file_name="scenario_config.json",
             mime="application/json",
@@ -1949,7 +2298,7 @@ def main() -> None:
         pr_export: ParetoResult | None = st.session_state.get("v2g_pareto")
         if pr_export is not None and not pr_export.points.empty:
             st.download_button(
-                "下载 Pareto 前沿 CSV",
+                "Pareto 前沿 CSV",
                 pr_export.points.to_csv(index=False).encode("utf-8-sig"),
                 file_name="pareto_front.csv",
                 mime="text/csv",

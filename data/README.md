@@ -13,6 +13,10 @@ data/
   manifests/           快照清单, 行数, SHA256, 拉取日期(可入库)
 ```
 
+## 演示快照 data/demo
+
+`data/demo/` 随仓库提交 (约 17 MB), 供云端部署开箱即用: 北京公共充电订单仅含 2025-01-15/16 与 2025-07-15/16 四天, 加站点表与 ElaadNL CSV. 原始全月数据仍在 `data/raw/` 不入库, 长安 300EV 原始数据不入库. 由 `python scripts/build_demo_data.py` 生成; 加载时 `data/raw` 优先于 `data/demo`.
+
 ## 放置规则
 
 1. 每个数据集一个来源子目录, 例如 `data/raw/acn/`, `data/raw/elaad/`, `data/raw/<source>/`.

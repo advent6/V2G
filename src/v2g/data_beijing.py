@@ -21,6 +21,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from .config import REPO_ROOT, BatteryConfig
+from .data_paths import diagnose_beijing_data, is_lfs_pointer
 from .fleet import FleetDay, Vehicle, enforce_evse_capacity
 from .tariff import Tariff, rotate_tariff
 
@@ -34,13 +35,42 @@ class BeijingDataError(RuntimeError):
     pass
 
 
+def _lfs_error(path: Path) -> BeijingDataError:
+    return BeijingDataError(f"检测到 Git LFS 指针文件而非实体 parquet 数据: {path}")
+
+
 def _resolve_dir(base_dir: str | Path | None = None) -> Path:
-    directory = Path(base_dir) if base_dir is not None else BEIJING_DIR
-    if not directory.exists():
-        raise BeijingDataError(
-            f"未找到北京数据目录: {directory}; 请把 orders_*.parquet 与 stations_public.parquet 放入该目录"
-        )
-    return directory
+    if base_dir is not None:
+        directory = Path(base_dir)
+        if not directory.exists():
+            raise BeijingDataError(
+                f"未找到北京数据目录: {directory}; 请把 orders_*.parquet 与 stations_public.parquet 放入该目录"
+            )
+        return directory
+    status = diagnose_beijing_data()
+    if status.status == "ready" and status.path is not None:
+        return status.path
+    if status.status == "lfs_pointer":
+        raise _lfs_error(status.path or BEIJING_DIR)
+    searched = "; ".join(str(p) for p in status.searched)
+    raise BeijingDataError(
+        f"未找到北京数据目录: 已查找 {searched}; "
+        "可设置环境变量 V2G_BEIJING_DIR / V2G_DATA_DIR 指向数据位置"
+    )
+
+
+def available_order_months(base_dir: str | Path | None = None) -> list[str]:
+    """返回目录中可用(非 LFS 指针)的订单月份 YYYY-MM 列表."""
+    try:
+        directory = _resolve_dir(base_dir)
+    except BeijingDataError:
+        return []
+    months: list[str] = []
+    for p in sorted(directory.glob("orders_*_public.parquet")):
+        if is_lfs_pointer(p):
+            continue
+        months.append(p.name[len("orders_") : len("orders_") + 7])
+    return months
 
 
 def find_order_file(date: str, base_dir: str | Path | None = None) -> Path:
@@ -53,6 +83,8 @@ def find_order_file(date: str, base_dir: str | Path | None = None) -> Path:
     if not matches:
         available = sorted(p.name for p in directory.glob("orders_*_public.parquet"))
         raise BeijingDataError(f"没有 {month} 的订单文件; 可用: {available}")
+    if is_lfs_pointer(matches[0]):
+        raise _lfs_error(matches[0])
     return matches[0]
 
 
@@ -64,6 +96,8 @@ def load_stations(
     station_path = Path(path) if path is not None else directory / "stations_public.parquet"
     if not station_path.exists():
         raise BeijingDataError(f"未找到站点文件: {station_path}")
+    if is_lfs_pointer(station_path):
+        raise _lfs_error(station_path)
     return pq.read_table(station_path).to_pandas()
 
 
@@ -112,6 +146,8 @@ def load_orders(
             raise BeijingDataError("读取订单需要 date 或 path")
         path = find_order_file(date, base_dir)
     p = Path(path)
+    if is_lfs_pointer(p):
+        raise _lfs_error(p)
     filters: list[tuple] = []
     if date is not None:
         filters.append(("transaction_date", "=", pd.Timestamp(date).date()))
