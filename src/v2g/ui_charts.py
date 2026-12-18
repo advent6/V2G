@@ -981,6 +981,68 @@ def battery_profile_figure(profile: dict[str, Any]) -> go.Figure:
     return fig
 
 
+def baticm_capacity_figure(profile: dict[str, Any]) -> go.Figure:
+    """BatICM 20 辆实车月度容量衰减轨迹（中位数与四分位带）。"""
+    curve = profile.get("capacity_degradation", {}).get("monthly_fleet_curve", [])
+    months = [c["month"] for c in curve]
+    med = [float(c["median_ah"]) for c in curve]
+    p25 = [float(c["p25_ah"]) for c in curve]
+    p75 = [float(c["p75_ah"]) for c in curve]
+
+    fig = go.Figure()
+    if months:
+        fig.add_trace(
+            go.Scatter(
+                x=months + months[::-1],
+                y=p75 + p25[::-1],
+                fill="toself",
+                fillcolor="rgba(15, 118, 110, 0.14)",
+                line=dict(color="rgba(0,0,0,0)"),
+                name="25%–75% 分位带",
+                hoverinfo="skip",
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=months,
+                y=med,
+                mode="lines+markers",
+                name="车队容量中位数",
+                line=dict(color=PALETTE["primary"], width=2.4),
+                marker=dict(size=5),
+                hovertemplate="月份 %{x}<br>中位容量：%{y:.2f} Ah<extra></extra>",
+            )
+        )
+    _apply_base_layout(fig, height=300, hovermode="x unified", show_legend=True, top_margin=36)
+    fig.update_xaxes(title_text="月份")
+    fig.update_yaxes(title_text="提取容量（Ah）")
+    return fig
+
+
+def baticm_soc_start_figure(profile: dict[str, Any]) -> go.Figure:
+    """BatICM 实车到达（充电起始）SOC 分布直方图。"""
+    hist = profile.get("fleet_summary", {}).get("soc_start_hist", [])
+    labels = [f"{int(round(h['low'] * 100))}–{int(round(h['high'] * 100))}%" for h in hist]
+    shares = [float(h["share"]) * 100.0 for h in hist]
+    counts = [int(h["count"]) for h in hist]
+
+    fig = go.Figure(
+        data=go.Bar(
+            x=labels,
+            y=shares,
+            marker_color=PALETTE["primary"],
+            text=[f"{s:.1f}%" for s in shares],
+            textposition="outside",
+            customdata=counts,
+            hovertemplate="起始 SOC %{x}<br>占比：%{y:.2f}%<br>会话数：%{customdata:,}<extra></extra>",
+        )
+    )
+    _apply_base_layout(fig, height=300, hovermode="x", show_legend=False, top_margin=28)
+    fig.update_xaxes(title_text="实车充电起始 SOC 区间")
+    fig.update_yaxes(title_text="会话占比（%）", range=[0, max(shares, default=10) * 1.2])
+    return fig
+
+
 def format_suite_summary(results: dict[str, SimulationResult]) -> pd.DataFrame:
     """把多策略指标整理为简洁可读的中文展示表。"""
     raw = suite_summary(results)

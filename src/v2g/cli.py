@@ -379,6 +379,62 @@ def cmd_battery_profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_baticm_profile(args: argparse.Namespace) -> int:
+    from .data_baticm import (
+        BatICMDataError,
+        profile_baticm_fleet,
+        write_baticm_profile_json,
+    )
+
+    try:
+        profile = profile_baticm_fleet(
+            args.dir or None,
+            max_vehicles=args.max_vehicles or None,
+        )
+    except BatICMDataError as exc:
+        print(f"BatICM 电池画像失败: {exc}", file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else REPO_ROOT / "results" / "baticm_profile.json"
+    write_baticm_profile_json(profile, out)
+
+    ds = profile["dataset"]
+    fs = profile["fleet_summary"]
+    cd = profile["capacity_degradation"]
+    mv = profile["model_validation"]
+    print(f"数据集: {ds['name']} ({ds['n_vehicles']} 辆 {ds['vehicle_model']}, {ds['battery_chemistry']} {ds['nominal_capacity_ah']} Ah)")
+    print(f"许可: {ds['license']}; 引用: {ds['citation']}")
+    print(f"总行数: {fs['total_rows']:,} (有效 {fs['valid_rows']:,}); 充电会话: {fs['total_sessions']:,}; 容量片段: {fs['total_capacity_segments']:,}")
+    print(f"均观测跨度: {fs['mean_span_days']} 天; 均累计充电 EFC: {fs['mean_efc_from_charging']}")
+    s0 = fs["soc_start"]
+    se = fs["soc_end"]
+    dsoc = fs["delta_soc"]
+    bf = fs["soc_start_beta_fit"]
+    print(
+        f"起始 SOC 中位/均值: {s0['p50']*100:.1f}% / {s0['mean']*100:.1f}% "
+        f"(Beta 拟合 alpha={bf['alpha']}, beta={bf['beta']}; 合成参考 Beta(2.0, 2.5))"
+    )
+    print(f"结束 SOC 中位: {se['p50']*100:.1f}%; 单次 Delta SOC 中位/均值: {dsoc['p50']*100:.1f}% / {dsoc['mean']*100:.1f}%")
+    print(
+        f"温度: {fs['temperature_min_c']} ~ {fs['temperature_max_c']} C (均值 {fs['temperature_mean_c']} C, "
+        f">=35C 占比 {fs['high_temp_row_share']*100:.1f}%)"
+    )
+    print(f"功率 p50/p95: {fs['power_kw_p50']}/{fs['power_kw_p95']} kW; C-rate p50/p95: {fs['c_rate_p50']}/{fs['c_rate_p95']} C")
+    if cd["initial_capacity_ah_mean"] is not None:
+        print(
+            f"容量衰减: {cd['initial_capacity_ah_mean']:.2f} Ah ({cd['initial_soh_nominal_pct_mean']:.1f}%) "
+            f"-> {cd['final_capacity_ah_mean']:.2f} Ah ({cd['final_soh_nominal_pct_mean']:.1f}%)"
+        )
+    if mv["observed_loss_mean"] is not None:
+        print(
+            f"NMC 模型校验: 实测衰减均值 {mv['observed_loss_mean']*100:.2f}% (中位 {mv['observed_loss_median']*100:.2f}%) "
+            f"vs 模型预测 {mv['predicted_total_loss_mean']*100:.2f}% "
+            f"(循环 {mv['predicted_cyclic_loss_mean']*100:.2f}% + 日历 {mv['predicted_calendar_loss_mean']*100:.2f}%, "
+            f"预测/实测中位比 {mv['pred_to_obs_ratio_median']})"
+        )
+    print(f"写入 {out}")
+    return 0
+
+
 def cmd_experiments(args: argparse.Namespace) -> int:
     config = load_experiment_config(args.config)
     if args.output:
@@ -549,6 +605,12 @@ def build_parser() -> argparse.ArgumentParser:
     bprof.add_argument("--capacity-kwh", type=float, default=60.0, help="用于 C-rate 换算的假设容量")
     bprof.add_argument("--out", default="")
     bprof.set_defaults(func=cmd_battery_profile)
+
+    baticm = sub.add_parser("baticm-profile", help="统计 BatICM 20 辆实车充电画像与 NMC 退化校核")
+    baticm.add_argument("--dir", default="", help="包含 #1.csv-#20.csv 的目录; 留空自动查找")
+    baticm.add_argument("--max-vehicles", type=int, default=0, help="限制处理车辆数 (0 表示全部)")
+    baticm.add_argument("--out", default="")
+    baticm.set_defaults(func=cmd_baticm_profile)
 
     exp = sub.add_parser("experiments", help="运行实验矩阵")
     exp.add_argument("--config", default=str(REPO_ROOT / "config" / "experiments" / "demo.toml"))

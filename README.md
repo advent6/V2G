@@ -80,6 +80,16 @@ python -m v2g.cli demo-beijing --date 2025-01-15 --vehicles 30
 python -m v2g.cli battery-profile --capacity-kwh 60 --out results/battery_profile.json
 ```
 
+### 实车多车充电与衰减校验(BatICM 20EV)
+- 位置: `data/raw/other/baticm_ev_charging/csv/`; 20 辆北汽 EU500 (CATL NCM 145 Ah, 90 串), 1,610 万行, 29 个月, 30,626 次充电会话.
+- 画像: 起始 SOC 中位 34.8% (拟合 `Beta(2.09, 3.64)`), 单次充深中位 58.0%, 温度均 33.0 C (>=35 C 占比 49.9%), 精确 C-rate p95 为 0.49 C.
+- 校验: 20 车实测容量由 133.65 Ah 衰减至 114.79 Ah (均降 13.00% 标称) vs 本项目 NMC 模型前向预测 13.70% (循环 11.09% + 日历 2.61%, 预测/实测中位比 1.083).
+- 许可与引用: **MIT License**, 使用需引用原论文 Deng et al., *Applied Energy* 339 (2023), 120954 (DOI `10.1016/j.apenergy.2023.120954`). 原始数据不入库, 仅保存聚合统计 `results/baticm_profile.json`.
+
+```bash
+python -m v2g.cli baticm-profile --out results/baticm_profile.json
+```
+
 ### 电价场景
 - `gd_2026`: 广东珠三角 2026-01 充电分时价 + V2G 放电上网价(广州/深圳试点, 2026-12-31 到期).
 - `js_2026`: 江苏 2026-01 近似情景, 放电价用净计量近似, 仅作敏感性.
@@ -101,6 +111,8 @@ src/v2g/fleet.py            车队实例, 合成数据, 鲁棒缓冲
 src/v2g/tariff.py           24/96 点电价
 src/v2g/data_acn.py         ACN API 客户端与清洗
 src/v2g/data_elaad.py       ElaadNL 下载与构造
+src/v2g/data_battery.py     长安 300EV 实车工况雨流画像
+src/v2g/data_baticm.py      BatICM 20 车充电画像与 NMC 退化校验
 src/v2g/optimizer.py        Pyomo MILP
 src/v2g/pareto.py           加权和/ε-约束 Pareto
 src/v2g/simulation.py       闭环仿真, 基线, 指标
@@ -159,7 +171,9 @@ ElaadNL a.s.r. 办公停车场会话, 2024-01-18, 20 辆, 广东电价. 默认�
 
 ### 实车电池工况画像
 
-长安 300EV 单车数据: 120.35 万行, 3.74 年, 66,295 km, 210 等效满循环. 雨流计数 1,660 个循环, DoD 中位数 1%, 66.7% 循环 <5% DoD, 3.8% 循环 >80% DoD; 温度最高 45 C, 4.61% 采样行 >=35 C. 这支持"浅循环占主导, 不能只用 80% DoD 循环寿命"的建模判断; 详见 `docs/BATTERY_DATA.md`.
+长安 300EV 单车数据: 120.35 万行, 3.74 年, 66,295 km, 210 等效满循环. 雨流计数 1,660 个循环, DoD 中位数 1%, 66.7% 循环 <5% DoD, 3.8% 循环 >80% DoD; 温度最高 45 C, 4.61% 采样行 >=35 C. 这支持"浅循环占主导, 不能只用 80% DoD 循环寿命"的建模判断.
+
+BatICM 20 辆实车充电数据 (北汽 EU500, CATL NCM 145 Ah): 1,610 万行, 29 个月, 30,626 次充电会话. 起始 SOC 中位数 34.8% (拟合 Beta(2.09, 3.64)); 20 车实测容量由 133.65 Ah 衰减至 114.79 Ah (均降 13.00% 标称), 与本项目 NMC 模型开箱前向预测 13.70% (中位比 1.083) 高度吻合. 详见 `docs/BATTERY_DATA.md`.
 
 ## 测试
 
@@ -177,4 +191,4 @@ make test
 
 ## 许可
 
-代码 MIT. 数据许可各自独立: ACN-Data 研究专用; ElaadNL CC BY-NC-SA 4.0; 合成数据 CC BY 4.0. 原始数据不进入仓库.
+代码 MIT. 数据许可各自独立: ACN-Data 研究专用; ElaadNL CC BY-NC-SA 4.0; 长安 300EV CC BY-NC-ND 4.0; BatICM 20EV 为 MIT (需引用原论文 Deng et al., Applied Energy 2023); 合成数据 CC BY 4.0. 原始数据不进入仓库.

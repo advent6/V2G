@@ -7,6 +7,8 @@
 | ACN-Data | 会话级 | 主真实数据路径: 到达/离开/交付电量/用户申报 | 仅教育/研究, 不再分发 | 注册 token + API |
 | ElaadNL 4TU | 会话级 | 公开真实数据, 无 token 可复现 | CC BY-NC-SA 4.0 | 直接下载 zip |
 | 北京公共充电 | 交易级 | 公共快充负荷/价格校准, 交流桩 V2G 场景 | 用户确认开放许可, 具体条款待补 | 本地 parquet |
+| 长安 300EV | 电池工况 | 单车行驶+充电雨流 DoD 与温度分布校核 | CC BY-NC-ND 4.0, 仅本地研究 | 本地 CSV |
+| BatICM 20EV | 电池充电 | 20 车到达 SOC 先验, 精确 C-rate 与 NMC 衰减量级校核 | MIT (需引用原论文) | GitHub 仓库 |
 | 合成车队 | 车辆级 | 离线演示与方法验证 | 本项目生成 CC BY 4.0 | 代码生成 |
 | UrbanEV | 站点聚合 | 外部负荷校验(未接入主流程) | CC0 1.0 | Dryad |
 | 中国电价 | 表 | 广东/江苏情景 | 公开公告, 引用来源 | 文档内置 |
@@ -126,6 +128,17 @@ charging_gun_num, dc_charging_gun_num, ac_charging_gun_num
 - 画像: 3.74 年, 66,295 km, 210 等效满循环; DoD 中位数 1%, 66.7% 循环 <5%; 温度 -14~45 C.
 - 接入: `src/v2g/data_battery.py`; `python -m v2g.cli battery-profile`.
 - 限制: 单车, 无 SOH 标签, 容量未知; 不能直接标定 `N_ref`/`k`, 只用于分布校核. 详见 `docs/BATTERY_DATA.md`.
+
+## 3.7 实车多车充电与衰减数据 (BatICM 20EV)
+
+- 仓库: https://github.com/BatICM/battery-charging-data-of-on-road-electric-vehicles
+- 位置: `data/raw/other/baticm_ev_charging/csv/` (`#1.csv`~`#20.csv`, 合计 1.1 GB, 1,610 万行).
+- 论文 (使用必须引用): Deng Z, Xu L, Liu H, Hu X, Duan Z, Xu Y. Prognostics of battery capacity based on charging data and data-driven methods for on-road vehicles. *Applied Energy*. 2023;339:120954. DOI `10.1016/j.apenergy.2023.120954`.
+- 许可: **MIT License**; 原始数据不入 git, 仅导出 40 KB 聚合画像 `results/baticm_profile.json` 供本地与 UI 展示.
+- 规格: 20 辆北汽 EU500 商用车, CATL NCM 145 Ah 90 串, 32 个温度传感器, 跨度 29 个月.
+- 画像与校验: 30,626 次真实充电会话, 起始 SOC 中位 34.8% (拟合 `Beta(2.09, 3.64)`), 单次充深中位 58.0%, p95 倍率 0.49 C; 20 车容量由 133.65 Ah 衰减至 114.79 Ah (观测衰减均值 13.00% vs 本项目 NMC 模型前向预测 13.70%, 中位比 1.083).
+- 接入: `src/v2g/data_baticm.py`; `python -m v2g.cli baticm-profile --out results/baticm_profile.json`.
+- 限制: 仅含商用 NCM 充电段, 无行驶微循环与站点级并发/空闲停留信息, 不替代 V2G 调度主数据源. 详见 `docs/BATTERY_DATA.md` 与 `data/manifests/baticm_ev_charging.md`.
 
 ## 4. 合成车队
 

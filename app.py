@@ -65,6 +65,8 @@ from v2g.simulation import (
 )
 from v2g.tariff import list_tariffs, load_tariff, price_spread
 from v2g.ui_charts import (
+    baticm_capacity_figure,
+    baticm_soc_start_figure,
     battery_profile_figure,
     cost_breakdown_figure,
     dispatch_figure,
@@ -89,6 +91,7 @@ st.set_page_config(
 APP_CONFIG = load_config()
 DATA_DIR = REPO_ROOT / "data" / "raw"
 BATTERY_PROFILE_PATH = REPO_ROOT / "results" / "battery_profile.json"
+BATICM_PROFILE_PATH = REPO_ROOT / "results" / "baticm_profile.json"
 
 TARIFF_DISPLAY_NAMES = {
     "gd_2026": "gd_2026 · 广东珠三角 2026",
@@ -1189,27 +1192,91 @@ def _params_comparable(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _render_battery_profile_section(key_prefix: str) -> None:
-    if not BATTERY_PROFILE_PATH.exists():
-        return
-    try:
-        profile = cached_battery_profile(
-            str(BATTERY_PROFILE_PATH), BATTERY_PROFILE_PATH.stat().st_mtime
-        )
-    except Exception:
-        return
-    with st.expander("实车电池工况画像（长安 300EV · 120 万行雨流统计）", expanded=False):
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("有效采样行", f"{profile.get('valid_rows', 0):,}", delta=f"{profile.get('time_span_days', 0):.0f} 天", delta_color="off")
-        c2.metric("雨流循环数", f"{profile.get('rainflow_cycles', 0):,.0f}", delta=f"{profile.get('equivalent_full_cycles', 0):.1f} EFC", delta_color="off")
-        c3.metric("DoD 中位 / 均值", f"{profile.get('dod_median', 0) * 100:.1f}% / {profile.get('dod_mean', 0) * 100:.1f}%", delta="66.7% < 5% DoD", delta_color="off")
-        c4.metric("温度 / p95 功率", f"{profile.get('temperature_min_c', 0):.0f}~{profile.get('temperature_max_c', 0):.0f} °C", delta=f"{profile.get('power_kw_p95', 0):.1f} kW", delta_color="off")
-        st.plotly_chart(
-            battery_profile_figure(profile),
-            width="stretch",
-            config={"displayModeBar": False},
-            key=f"{key_prefix}_battery_profile_chart",
-        )
-        st.caption("来源：Liu et al., Nature Communications (2025), CC BY-NC-ND 4.0（聚合统计，无 SOH 标签）。")
+    if BATTERY_PROFILE_PATH.exists():
+        try:
+            profile = cached_battery_profile(
+                str(BATTERY_PROFILE_PATH), BATTERY_PROFILE_PATH.stat().st_mtime
+            )
+            with st.expander("实车电池工况画像（长安 300EV · 120 万行雨流统计）", expanded=False):
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("有效采样行", f"{profile.get('valid_rows', 0):,}", delta=f"{profile.get('time_span_days', 0):.0f} 天", delta_color="off")
+                c2.metric("雨流循环数", f"{profile.get('rainflow_cycles', 0):,.0f}", delta=f"{profile.get('equivalent_full_cycles', 0):.1f} EFC", delta_color="off")
+                c3.metric("DoD 中位 / 均值", f"{profile.get('dod_median', 0) * 100:.1f}% / {profile.get('dod_mean', 0) * 100:.1f}%", delta="66.7% < 5% DoD", delta_color="off")
+                c4.metric("温度 / p95 功率", f"{profile.get('temperature_min_c', 0):.0f}~{profile.get('temperature_max_c', 0):.0f} °C", delta=f"{profile.get('power_kw_p95', 0):.1f} kW", delta_color="off")
+                st.plotly_chart(
+                    battery_profile_figure(profile),
+                    width="stretch",
+                    config={"displayModeBar": False},
+                    key=f"{key_prefix}_battery_profile_chart",
+                )
+                st.caption("来源：Liu et al., Nature Communications (2025)，CC BY-NC-ND 4.0（聚合统计，无 SOH 标签）。")
+        except Exception:
+            pass
+
+    if BATICM_PROFILE_PATH.exists():
+        try:
+            baticm = cached_battery_profile(
+                str(BATICM_PROFILE_PATH), BATICM_PROFILE_PATH.stat().st_mtime
+            )
+            ds = baticm.get("dataset", {})
+            fs = baticm.get("fleet_summary", {})
+            cd = baticm.get("capacity_degradation", {})
+            mv = baticm.get("model_validation", {})
+            with st.expander(
+                f"实车多车退化与起始 SOC 校验（BatICM · {ds.get('n_vehicles', 20)} 辆北汽 EU500 · CATL NCM）",
+                expanded=False,
+            ):
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric(
+                    "真实充电会话",
+                    f"{fs.get('total_sessions', 0):,}",
+                    delta=f"{ds.get('n_vehicles', 20)} 车 · 均 {fs.get('mean_span_days', 0):.0f} 天",
+                    delta_color="off",
+                )
+                s0_med = (fs.get("soc_start", {}).get("p50") or 0.0) * 100.0
+                dsoc_med = (fs.get("delta_soc", {}).get("p50") or 0.0) * 100.0
+                c2.metric(
+                    "起始 SOC / 单次充深",
+                    f"{s0_med:.1f}% / {dsoc_med:.1f}%",
+                    delta=f"p95 倍率 {fs.get('c_rate_p95', 0):.2f} C",
+                    delta_color="off",
+                )
+                init_ah = cd.get("initial_capacity_ah_mean") or 0.0
+                final_ah = cd.get("final_capacity_ah_mean") or 0.0
+                c3.metric(
+                    "实测容量衰减（均）",
+                    f"{init_ah:.1f} → {final_ah:.1f} Ah",
+                    delta=f"降 {(cd.get('observed_loss_vs_nominal_mean') or 0.0) * 100:.1f}% 标称",
+                    delta_color="off",
+                )
+                pred_tot = (mv.get("predicted_total_loss_mean") or 0.0) * 100.0
+                ratio_med = mv.get("pred_to_obs_ratio_median")
+                c4.metric(
+                    "NMC 模型预测衰减",
+                    f"{pred_tot:.1f}%",
+                    delta=f"预测/实测中位比 {ratio_med:.2f}" if ratio_med is not None else "量级校验",
+                    delta_color="off",
+                )
+                col_l, col_r = st.columns(2)
+                with col_l:
+                    st.plotly_chart(
+                        baticm_capacity_figure(baticm),
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        key=f"{key_prefix}_baticm_cap_chart",
+                    )
+                with col_r:
+                    st.plotly_chart(
+                        baticm_soc_start_figure(baticm),
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        key=f"{key_prefix}_baticm_soc_chart",
+                    )
+                st.caption(
+                    "来源：Deng et al., Applied Energy 339 (2023), 120954，MIT 许可（引用原论文；商用运营 NCM 实车，仅作到达 SOC 先验与退化量级校核）。"
+                )
+        except Exception:
+            pass
 
 
 # ----------------------------------------------------------------------
